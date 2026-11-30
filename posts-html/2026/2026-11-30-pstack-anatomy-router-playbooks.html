@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="把 pstack 拆成名册：1 个 110 行路由器只做匹配与分发，22 个剧本按任务性质分六类，34 个动作按介入时机分八类，24 条原则先写触发条件，另有两个子智能体与一份必读契约；最后给出一条主路径加三条岔路，读完即知何时该点名哪个技能。">
+<meta name="keywords" content="pstack, agent-skills, playbook-router, subagent-contract, verification-skill, ai-workflow">
+<meta name="author" content="军舰">
+<meta name="date" content="2026-11-30">
+<title>pstack 解剖：1 个路由器 · 22 个剧本 · 34 个动作 · 24 条原则</title>
+<style>
+:root{
+--ink:#111110;
+--ink2:#55534f;
+--ink3:#8a8781;
+--line:#e4e1dc;
+--line2:#f1efeb;
+--bg:#ffffff;
+--surf:#f8f7f4;
+--accent:#c8341a;
+--accent2:#fbf0ee;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+body{
+background:var(--bg);color:var(--ink);
+font-family:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+font-size:15px;line-height:1.75;-webkit-font-smoothing:antialiased;
+}
+.wrap{max-width:960px;margin:0 auto;padding:0 32px}
+header{border-bottom:1px solid var(--line);padding:88px 0 48px}
+.kicker{font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink3);margin-bottom:24px}
+h1{font-size:36px;line-height:1.3;font-weight:600;letter-spacing:-.02em;margin-bottom:20px}
+h1 em{font-style:normal;color:var(--accent)}
+.lede{font-size:16px;color:var(--ink2);max-width:700px}
+nav{margin-top:36px;display:flex;flex-wrap:wrap;gap:8px}
+nav a{font-size:12.5px;color:var(--ink2);text-decoration:none;border:1px solid var(--line);padding:5px 12px;transition:.15s}
+nav a:hover{border-color:var(--ink);color:var(--ink)}
+section{padding:56px 0;border-bottom:1px solid var(--line)}
+.num{font-size:11.5px;letter-spacing:.12em;color:var(--accent);margin-bottom:10px;font-variant-numeric:tabular-nums}
+h2{font-size:25px;font-weight:600;letter-spacing:-.01em;margin-bottom:12px;line-height:1.35}
+.sub{font-size:14.5px;color:var(--ink2);max-width:720px;margin-bottom:32px}
+.sub b{font-weight:600;color:var(--ink)}
+figure{margin:0 0 8px}
+svg{display:block;width:100%;height:auto}
+figcaption{font-size:12px;color:var(--ink3);margin-top:12px;line-height:1.7}
+.note{background:var(--surf);border-left:2px solid var(--accent);padding:16px 20px;margin:24px 0;font-size:13.5px;color:var(--ink2)}
+.note b{color:var(--ink);font-weight:600}
+h3.grp{font-size:13px;font-weight:600;letter-spacing:.04em;color:var(--ink);margin:40px 0 4px;padding-bottom:10px;border-bottom:1px solid var(--ink);display:flex;justify-content:space-between;align-items:baseline}
+h3.grp span{font-size:11.5px;font-weight:400;letter-spacing:0;color:var(--ink3)}
+.grp-d{font-size:12.5px;color:var(--ink3);margin-bottom:18px}
+.pbs{display:grid;grid-template-columns:1fr 1fr;gap:0;border-top:1px solid var(--line);border-left:1px solid var(--line)}
+.pb{background:var(--bg);padding:20px 22px 22px;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+.pb-h{display:flex;align-items:baseline;gap:9px;margin-bottom:10px}
+.pb-n{font-size:10.5px;color:var(--accent);font-variant-numeric:tabular-nums;letter-spacing:.06em}
+.pb-h h4{font-size:14.5px;font-weight:600;letter-spacing:-.005em}
+.pb-s{font-size:12.5px;color:var(--ink2);line-height:1.65;margin-bottom:9px}
+.pb-w{font-size:12.5px;color:var(--ink3);line-height:1.65;padding-top:9px;border-top:1px solid var(--line2)}
+.pb-w b{color:var(--ink2);font-weight:500}
+table{width:100%;border-collapse:collapse;font-size:13px}
+table.pr td.n{width:30px;padding-right:16px}
+table.pr td.k{white-space:normal;padding-right:20px}
+table.pr th:nth-child(2){width:27%}
+table.pr th:nth-child(3){width:31%}
+th{text-align:left;font-weight:500;font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--ink3);padding:0 14px 9px 0;border-bottom:1px solid var(--line)}
+td{padding:11px 14px 11px 0;border-bottom:1px solid var(--line2);vertical-align:top;color:var(--ink2);line-height:1.65}
+td.k{color:var(--ink);font-weight:500;white-space:nowrap}
+td.n{color:var(--ink3);font-size:11.5px;font-variant-numeric:tabular-nums;width:34px}
+td.q{color:var(--ink3);font-size:12.5px}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;background:var(--surf);padding:1.5px 5px;color:var(--ink)}
+footer{padding:48px 0 96px;font-size:12px;color:var(--ink3);line-height:1.9}
+@media(max-width:720px){
+.wrap{padding:0 20px}
+header{padding:56px 0 36px}
+h1{font-size:27px}
+.lede{font-size:14.5px}
+section{padding:44px 0}
+h2{font-size:20px}
+.pbs{grid-template-columns:1fr}
+table{font-size:12px}
+th,td{padding-right:10px}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+<div class="kicker">pstack anatomy · 逐个条目 · 2026-11-30</div>
+<h1>一个路由器，<em>22 个剧本</em>，<br>34 个动作，24 条原则</h1>
+<p class="lede">上一份报告讲的是方法论，这一份是名册。每个条目回答三个问题：它叫什么、什么时候用、它强制你做什么。</p>
+<nav>
+<a href="#map">构成</a>
+<a href="#router">路由器</a>
+<a href="#plays">22 个剧本</a>
+<a href="#acts">34 个动作</a>
+<a href="#principles">24 条原则</a>
+<a href="#agents">2 个子智能体</a>
+<a href="#choose">怎么选</a>
+</nav>
+</header>
+
+<section id="map">
+<div class="num">00</div>
+<h2>构成：数字先对齐</h2>
+<p class="sub">README 写的是"60 多个技能"。仓库里实际有 <b>59 个 SKILL.md</b>：1 个路由器 + 34 个动作 + 24 条原则。差额来自它引用了但不在本仓库的 <code>deslop</code>、<code>control-cli</code>、<code>control-ui</code>，那三个在 <code>cursor-team-kit</code> 里。</p>
+<figure>
+<svg viewBox="0 0 880 250" role="img" aria-label="pstack 的四个组成部分及其数量">
+<title>四层构成</title>
+<desc>一个常驻路由器，22 个按任务加载的剧本，34 个按步骤触发的动作，24 条按引用读取的原则，合计 59 个技能文件。</desc>
+<g font-family="inherit">
+
+<rect x="40" y="40" width="185" height="120" fill="#111110"/>
+<text x="60" y="88" font-size="40" font-weight="600" fill="#fff">1</text>
+<text x="60" y="118" font-size="13" font-weight="600" fill="#fff">路由器</text>
+<text x="60" y="138" font-size="11" fill="#a8a5a0">常驻 · 唯一入口</text>
+
+<rect x="245" y="40" width="185" height="120" fill="#fff" stroke="#d6d3ce"/>
+<text x="265" y="88" font-size="40" font-weight="600" fill="#111110">22</text>
+<text x="265" y="118" font-size="13" font-weight="600" fill="#111110">剧本</text>
+<text x="265" y="138" font-size="11" fill="#8a8781">按任务命中即全文</text>
+
+<rect x="450" y="40" width="185" height="120" fill="#fff" stroke="#d6d3ce"/>
+<text x="470" y="88" font-size="40" font-weight="600" fill="#111110">34</text>
+<text x="470" y="118" font-size="13" font-weight="600" fill="#111110">动作</text>
+<text x="470" y="138" font-size="11" fill="#8a8781">按步骤触发才加载</text>
+
+<rect x="655" y="40" width="185" height="120" fill="#fbf0ee" stroke="#c8341a"/>
+<text x="675" y="88" font-size="40" font-weight="600" fill="#c8341a">24</text>
+<text x="675" y="118" font-size="13" font-weight="600" fill="#c8341a">原则</text>
+<text x="675" y="138" font-size="11" fill="#a9655a">按引用读叶子文件</text>
+
+<line x1="40" y1="192" x2="840" y2="192" stroke="#e4e1dc"/>
+<text x="40" y="216" font-size="12" fill="#55534f">合计 59 个技能文件。默认只有第 1 个常驻上下文，其余按命中逐层付费。</text>
+<text x="40" y="238" font-size="11.5" fill="#8a8781">另有 2 个子智能体人格（poteto-agent、Comment Sicko）和 1 份跨智能体契约（worker.md），不计入技能数。</text>
+</g>
+</svg>
+</figure>
+</section>
+
+<section id="router">
+<div class="num">01</div>
+<h2>路由器：poteto-mode</h2>
+<p class="sub">110 行，是所有请求的唯一入口。它的工作不是执行，而是<b>判断该执行哪一套</b>，然后把步骤原样摊在 todo list 上。</p>
+<figure>
+<svg viewBox="0 0 880 480" role="img" aria-label="poteto-mode 的七个内部区块">
+<title>路由器解剖</title>
+<desc>路由器包含七个区块：非协商规则、原则索引、自主性、子智能体策略、回复写法、剧本清单，以及对外分发的两个子智能体人格与契约。</desc>
+<g font-family="inherit">
+
+<text x="40" y="20" font-size="11.5" font-weight="600" fill="#111110">poteto-mode · 110 行 · 唯一入口</text>
+<text x="840" y="20" font-size="11" fill="#8a8781" text-anchor="end">读请求 → 匹配剧本 → 摊开步骤 → 分发</text>
+
+<rect x="40" y="32" width="800" height="296" fill="#fff" stroke="#111110"/>
+
+<rect x="60" y="56" width="181" height="112" fill="#f8f7f4"/>
+<text x="76" y="82" font-size="12.5" font-weight="600" fill="#111110">非协商规则</text>
+<text x="76" y="106" font-size="11" fill="#55534f">触发即执行，</text>
+<text x="76" y="124" font-size="11" fill="#55534f">不问要不要做</text>
+<text x="76" y="150" font-size="10.5" fill="#c8341a">11 条</text>
+
+<rect x="253" y="56" width="181" height="112" fill="#fff" stroke="#e4e1dc"/>
+<text x="269" y="82" font-size="12.5" font-weight="600" fill="#111110">原则索引</text>
+<text x="269" y="106" font-size="11" fill="#55534f">24 条短名，标注</text>
+<text x="269" y="124" font-size="11" fill="#55534f">各自触发时机</text>
+<text x="269" y="150" font-size="10.5" fill="#c8341a">内联在文件里</text>
+
+<rect x="446" y="56" width="181" height="112" fill="#fff" stroke="#e4e1dc"/>
+<text x="462" y="82" font-size="12.5" font-weight="600" fill="#111110">自主性</text>
+<text x="462" y="106" font-size="11" fill="#55534f">可逆直接做；</text>
+<text x="462" y="124" font-size="11" fill="#55534f">不可逆必停</text>
+<text x="462" y="150" font-size="10.5" fill="#c8341a">"不"是合法回答</text>
+
+<rect x="639" y="56" width="181" height="112" fill="#fff" stroke="#e4e1dc"/>
+<text x="655" y="82" font-size="12.5" font-weight="600" fill="#111110">子智能体策略</text>
+<text x="655" y="106" font-size="11" fill="#55534f">一律 poteto-agent</text>
+<text x="655" y="124" font-size="11" fill="#55534f">按角色定模型</text>
+<text x="655" y="150" font-size="10.5" fill="#c8341a">默认后台运行</text>
+
+<rect x="60" y="188" width="245" height="112" fill="#fff" stroke="#e4e1dc"/>
+<text x="76" y="214" font-size="12.5" font-weight="600" fill="#111110">回复写法</text>
+<text x="76" y="238" font-size="11" fill="#55534f">短陈述句，不用破折号，</text>
+<text x="76" y="256" font-size="11" fill="#55534f">每个断言配证据或标注来源</text>
+
+<rect x="317" y="188" width="245" height="112" fill="#fff" stroke="#e4e1dc"/>
+<text x="333" y="214" font-size="12.5" font-weight="600" fill="#111110">剧本清单</text>
+<text x="333" y="238" font-size="11" fill="#55534f">22 个名字，命中后读全文，</text>
+<text x="333" y="256" font-size="11" fill="#55534f">步骤先拷进 todo list</text>
+
+<rect x="574" y="188" width="246" height="112" fill="#f8f7f4" stroke="#c8341a" stroke-dasharray="4 3"/>
+<text x="590" y="214" font-size="12.5" font-weight="600" fill="#111110">对外分发</text>
+<text x="590" y="238" font-size="11" fill="#55534f">每个子智能体 kickoff 的第一行</text>
+<text x="590" y="256" font-size="11" fill="#55534f">必须写：先读 worker.md</text>
+
+<line x1="440" y1="328" x2="440" y2="364" stroke="#b9b5ae" stroke-width="1.2"/>
+<text x="452" y="386" font-size="11" fill="#8a8781">分发给下面两个人格</text>
+
+<rect x="40" y="396" width="390" height="64" fill="#fff" stroke="#d6d3ce"/>
+<text x="58" y="420" font-size="12.5" font-weight="600" fill="#111110">poteto-agent</text>
+<text x="58" y="440" font-size="11" fill="#55534f">写代码的委派人格，读完 SKILL.md 全文才动手 · 默认 opus 5.5 xhigh</text>
+
+<rect x="450" y="396" width="390" height="64" fill="#fff" stroke="#d6d3ce"/>
+<text x="468" y="420" font-size="12.5" font-weight="600" fill="#111110">comment-sicko</text>
+<text x="468" y="440" font-size="11" fill="#55534f">只读评论审查者，只标注重构目标，不写应用代码</text>
+<line x1="615" y1="308" x2="615" y2="326" stroke="#b9b5ae" stroke-width="1"/>
+</g>
+</svg>
+<figcaption>路由器自己不写代码、不做验证，它只负责三件事：匹配、摊开、分发。</figcaption>
+</figure>
+</section>
+
+<section id="plays">
+<div class="num">02</div>
+<h2>22 个剧本：按任务性质分六类</h2>
+<p class="sub">剧本不是模板，是<b>带判定点的步骤序列</b>。它的开头一句永远是"你拥有什么"，划清这个角色该负责的边界。</p>
+<figure>
+<svg viewBox="0 0 880 178" role="img" aria-label="22 个剧本按六类分布">
+<title>剧本的六类分布</title>
+<desc>22 个剧本分六类：理解 3 个、诊断修复 4 个、构建 3 个、验证 2 个、交付 3 个、无人值守 7 个。无人值守类占比最大。</desc>
+<g font-family="inherit">
+
+<text x="40" y="26" font-size="11.5" fill="#8a8781">22 个剧本的分布 · 无人值守一组占了近三分之一</text>
+
+<rect x="40" y="44" width="104" height="52" fill="#111110"/>
+<text x="56" y="70" font-size="16" font-weight="600" fill="#fff">3</text>
+<text x="56" y="88" font-size="10.5" fill="#d8d5d0">理解</text>
+
+<rect x="144" y="44" width="138" height="52" fill="#3a3936"/>
+<text x="160" y="70" font-size="16" font-weight="600" fill="#fff">4</text>
+<text x="160" y="88" font-size="10.5" fill="#d8d5d0">诊断修复</text>
+
+<rect x="282" y="44" width="104" height="52" fill="#6b6862"/>
+<text x="298" y="70" font-size="16" font-weight="600" fill="#fff">3</text>
+<text x="298" y="88" font-size="10.5" fill="#e8e5e0">构建</text>
+
+<rect x="386" y="44" width="69" height="52" fill="#a5a19a"/>
+<text x="402" y="70" font-size="16" font-weight="600" fill="#fff">2</text>
+<text x="402" y="88" font-size="10.5" fill="#fff">验证</text>
+
+<rect x="455" y="44" width="104" height="52" fill="#c8341a"/>
+<text x="471" y="70" font-size="16" font-weight="600" fill="#fff">3</text>
+<text x="471" y="88" font-size="10.5" fill="#fdf0ed">交付</text>
+
+<rect x="559" y="44" width="241" height="52" fill="#fbf0ee" stroke="#c8341a"/>
+<text x="575" y="70" font-size="16" font-weight="600" fill="#c8341a">7</text>
+<text x="575" y="88" font-size="10.5" fill="#a9655a">无人值守与规模化</text>
+
+<text x="40" y="132" font-size="12" fill="#55534f">分类依据是任务性质，不是调用顺序。同一个任务可能跨两类：比如 bug fix 修完后接 opening a PR。</text>
+<text x="40" y="154" font-size="11.5" fill="#8a8781">"无人值守"这一类最多，说明这套体系真正的目标场景是离开工位之后。</text>
+</g>
+</svg>
+</figure>
+
+<h3 class="grp">理解 <span>只读，不改代码 · 3 个</span></h3>
+<p class="grp-d">共同点：交付物是答案，不是补丁。任何写操作都算越界。</p>
+<div class="pbs">
+<article class="pb">
+<div class="pb-h"><span class="pb-n">01</span><h4>Investigation</h4></div>
+<p class="pb-s">"你拥有答案。" 一个只读提问：X 怎么工作、Y 为什么这样建、我们确定吗。</p>
+<p class="pb-w"><b>做什么：</b>规划、路由到 how / why，再写结论。不改一行代码。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">02</span><h4>Runtime forensics</h4></div>
+<p class="pb-s">"你拥有诊断。" 对着运行中的进程插桩，而不是对着源码推理。</p>
+<p class="pb-w"><b>做什么：</b>泄漏、空闲 CPU 空转、视觉闪烁这类活体症状。交付有引用的诊断，不出修复。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">03</span><h4>Trace forensics</h4></div>
+<p class="pb-s">"你拥有从产物出发的诊断。" 输入是你已经抓到手的剖析文件。</p>
+<p class="pb-w"><b>做什么：</b>读 cpuprofile / trace / spindump / 堆快照，把热点帧映射回源码行。</p>
+</article>
+</div>
+
+<h3 class="grp">诊断与修复 <span>以运行时证据为准 · 4 个</span></h3>
+<p class="grp-d">共同点：每个进入主干的行都要能追到一条运行时证据。兜底式补丁是假设，不是修复。</p>
+<div class="pbs">
+<article class="pb">
+<div class="pb-h"><span class="pb-n">04</span><h4>Bug fix</h4></div>
+<p class="pb-s">"你拥有这个任务。规划、评审、验证。把调查和修复委派出去，但留在主位。"</p>
+<p class="pb-w"><b>动作：</b>自己在匹配界面复现 → 二分定位，列假设逐个排除 → 跨边界先 architect → 委派实现 → 同面验证 → 失败复现先进 git 历史。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">05</span><h4>Perf issue</h4></div>
+<p class="pb-s">"你拥有测量的叙事。" 对着基线改进一个被测出来的慢。</p>
+<p class="pb-w"><b>动作：</b>先测量再改，每个修复绑一条测量。明确禁止"读源码代替测量"。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">06</span><h4>Hillclimb</h4></div>
+<p class="pb-s">"你拥有指标和实验的完整性。" 单一指标对着目标的持续科学改进。</p>
+<p class="pb-w"><b>动作：</b>冻结测量装置 → 一次一个假设 → 前后对比 → 每次接受的胜利一个提交，其余全部回退。一次性修复不算，那属于 Bug fix。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">07</span><h4>Visual parity</h4></div>
+<p class="pb-s">"你拥有像素级等价。基线就是规格，你不许碰它。"</p>
+<p class="pb-w"><b>动作：</b>用图像 diff 证明等价，不靠肉眼。典型场景是迁移前后必须完全一致。</p>
+</article>
+</div>
+
+<h3 class="grp">构建 <span>改变行为或结构 · 3 个</span></h3>
+<p class="grp-d">共同点：写逻辑之前必须先说出数据形状。形状不定，代码不写。</p>
+<div class="pbs">
+<article class="pb">
+<div class="pb-h"><span class="pb-n">08</span><h4>Feature</h4></div>
+<p class="pb-s">"你拥有设计。规划、评审、验证。实现委派出去，你留在主位。"</p>
+<p class="pb-w"><b>动作：</b>追踪子系统 → architect 定形状 → 写下吞吐检查点四项 → 委派实现 → 同面验证 → 重排成小提交。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">09</span><h4>Refactoring</h4></div>
+<p class="pb-s">"你拥有契约。结构变，行为不变。"</p>
+<p class="pb-w"><b>动作：</b>先把当前输出记录下来，改完证明完全一致。与 Feature（加行为）、Bug fix（纠行为）明确区分。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">10</span><h4>Prototype</h4></div>
+<p class="pb-s">"你拥有的是设计决定，不是代码。原型是一次性器械。"</p>
+<p class="pb-w"><b>动作：</b>在临时目录里做几个草图，放进同一个切换器，逐个驱动并截图或计时。真建设走 Feature。</p>
+</article>
+</div>
+
+<h3 class="grp">验证 <span>证明改动真的更好 · 2 个</span></h3>
+<p class="grp-d">共同点：验证对象是"改动本身"，不是"改动之后的系统"。</p>
+<div class="pbs">
+<article class="pb">
+<div class="pb-h"><span class="pb-n">11</span><h4>Eval</h4></div>
+<p class="pb-s">"你拥有实验设计。" 盲测一个技能或提示词改动对智能体行为的影响。</p>
+<p class="pb-w"><b>动作：</b>候选拿到"看起来自然"的任务，永远看不到 eval 这个词，也互不知道存在。一个裁判用中性标签给所有产出打分。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">12</span><h4>Authoring a skill</h4></div>
+<p class="pb-s">"你拥有这个技能的声音。" 写或改一份 SKILL.md。</p>
+<p class="pb-w"><b>动作：</b>走 create-skill 流程，校验 frontmatter 和链接，经 Opening a PR 剧本交付。不手写。</p>
+</article>
+</div>
+
+<h3 class="grp">交付 <span>从分支到主干 · 3 个</span></h3>
+<p class="grp-d">共同点：三者的边界极清楚。开 PR、推到可合并、真正合并，是三件不同的事。</p>
+<div class="pbs">
+<article class="pb">
+<div class="pb-h"><span class="pb-n">13</span><h4>Opening a PR</h4></div>
+<p class="pb-s">每个其他剧本的收尾动作。从 worktree 出发，把小提交重排成可落地的序列。</p>
+<p class="pb-w"><b>格式：</b>标题 <code>type(scope): subject</code>；正文 40 行内，六段固定顺序 Why / What changed / Scope / Tradeoffs / Blast Radius / Verification。永远开成 ready，不开 draft。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">14</span><h4>Babysit</h4></div>
+<p class="pb-s">"你拥有合并前沿。" 把 PR 推到可合并，停在人的判断开始的边界。</p>
+<p class="pb-w"><b>动作：</b>按顺序清障碍：冲突 → 评审线程 → CI。绝不 rebase 或 force-push。到可合并即停，不合并。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">15</span><h4>Shipping</h4></div>
+<p class="pb-s">"你拥有落地什么。" 独立验证每个 PR，只合从底部起已验证的连续段。</p>
+<p class="pb-w"><b>动作：</b>每个 PR 一个验证者，用用户的方式真跑一遍，给出 PASS / PASS+NOTES / FAIL。从最低未合并处向上走，撞到第一个没有 PASS 的就停。</p>
+</article>
+</div>
+
+<h3 class="grp">无人值守与规模化 <span>7 个</span></h3>
+<p class="grp-d">共同点：假设它会跑很久、人会离开、进程会死。所以每条都围绕"可恢复"和"可审计"。</p>
+<div class="pbs">
+<article class="pb">
+<div class="pb-h"><span class="pb-n">16</span><h4>Autonomous run</h4></div>
+<p class="pb-s">"你拥有退出条件。" 定义完成，然后不停机地推到那里。</p>
+<p class="pb-w"><b>动作：</b>用可证伪的谓词代替时长。配 /loop 在事件或心跳上重新检查。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">17</span><h4>Autopilot-full</h4></div>
+<p class="pb-s">"你拥有裁决，从不拥有 PR。" 一个 owner 把一个 PR 从构建带到合并。</p>
+<p class="pb-w"><b>动作：</b>每个 PR 配一个 owner，平行从 trunk 出发不堆叠。全量 swarm 只在 code-ready 头跑一次，换头只补一个验证者。作者不得自评。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">18</span><h4>Autopilot-stack</h4></div>
+<p class="pb-s">Autopilot-full 去掉合并那一步。你醒来看到一堆已验证的 PR，自己审自己落。</p>
+<p class="pb-w"><b>动作：</b>PR 只堆在它依赖的 PR 上。适合"我想在合并前亲眼看一遍"。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">19</span><h4>Session pickup</h4></div>
+<p class="pb-s">"你拥有接续点。" 读前一个智能体的记录，不要重做。</p>
+<p class="pb-w"><b>动作：</b>接手在途工作：读决策日志、读分支状态、只补没完成的部分。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">20</span><h4>Pause safely</h4></div>
+<p class="pb-s">"你拥有一次干净的停止。" 留一个冷启动智能体能接上的检查点。</p>
+<p class="pb-w"><b>动作：</b>完成或退出当前步骤 → 提交 WIP 检查点 → 写恢复说明。只在明确要求时触发，"继续"绝不触发。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">21</span><h4>Multi-phase plan</h4></div>
+<p class="pb-s">"你拥有计划，不拥有代码。计划本身就是交付物。"</p>
+<p class="pb-w"><b>动作：</b>每个 PR 一节，每节以"证明它能工作"收尾。不实现。你点头才开始执行。</p>
+</article>
+<article class="pb">
+<div class="pb-h"><span class="pb-n">22</span><h4>Worktree cleanup</h4></div>
+<p class="pb-s">回收磁盘：剪掉已合并或废弃的 worktree 和过期的模拟器。</p>
+<p class="pb-w"><b>动作：</b>安全闸门先行，每个被扣下的都要给一行理由（被哪个会话占用，还是有未提交改动）。</p>
+</article>
+</div>
+</section>
+
+<section id="acts">
+<div class="num">03</div>
+<h2>34 个动作：按介入时机分八类</h2>
+<p class="sub">动作和剧本的区别在于粒度。<b>剧本管一段流程，动作管一个动作</b>。剧本会在步骤触发时自己调用它们，你也可以直接点名。</p>
+
+<h3 class="grp">想清楚 <span>6 个 · 在动手之前把问题本身弄对</span></h3>
+<table>
+<thead><tr><th style="width:20%">动作</th><th style="width:38%">什么时候用</th><th>它做什么</th></tr></thead>
+<tbody>
+<tr><td class="k">/how</td><td class="q">子系统怎么工作、改动前走查、归属与分层问题</td><td>讲清架构、运行时流程、上手心智模型。动机问题交给 /why</td></tr>
+<tr><td class="k">/why</td><td class="q">为什么这样建、为什么选了这个方案</td><td>从提交和 PR 讨论里找答案，引用作者原话，标注自己的推断，并说明记录回答不了什么</td></tr>
+<tr><td class="k">/teach</td><td class="q">想真正理解，而不只是拿到摘要</td><td>跑 how + why，把两者编织成一份逐图展开的讲解</td></tr>
+<tr><td class="k">/recall</td><td class="q">开始或恢复工作时，需要重建上下文</td><td>从聊天历史、实时状态、共享记录里拼出一份紧凑的当前状态简报</td></tr>
+<tr><td class="k">/in-your-own-words</td><td class="q">报告很吵、需求很乱，先要一次复述</td><td>只做复述：它认为你要什么、在解什么问题。不动代码。误读在这里改正最便宜</td></tr>
+<tr><td class="k">/reframe</td><td class="q">你说不清在建什么，也就没法说清要什么</td><td>列出它可能是的两三个问题及区分信号，再给 8–12 个专家术语，并借用邻域里解决过同一问题的词，说明每个类推在哪失效</td></tr>
+</tbody>
+</table>
+
+<h3 class="grp">定形状 <span>4 个 · 写代码前锁住结构</span></h3>
+<table>
+<thead><tr><th style="width:20%">动作</th><th style="width:38%">什么时候用</th><th>它做什么</th></tr></thead>
+<tbody>
+<tr><td class="k">/architect</td><td class="q">即将写跨函数边界的代码</td><td>先摸清所有相关系统，再画两种不同形状（类型、签名、模块边界），选那个"每份状态只有一个主人、每个任务只有一条路、调用方要知道的最少"的</td></tr>
+<tr><td class="k">/arena</td><td class="q">独立尝试会有帮助的决定：命名、格式、算法</td><td>N 个候选跑同一份简报，各写各的目录；跨厂商只读裁判按量表打分；主控读完全部，选一个基座，把落选者最好的想法嫁接进去</td></tr>
+<tr><td class="k">/sharpen</td><td class="q">提示词要变深，不是变大</td><td>说出顶级从业者会做而你没要求的事、他们会从什么原料开始、用什么方法工具、以及一个外部校验。交回重写后的提示词，不做任务</td></tr>
+<tr><td class="k">/blast-radius</td><td class="q">看着很小的改动，你想知道还能炸到哪</td><td>越过 diff 找影响面，并且用跑的代码证明"它之所以安全"的那一个事实，而不是写成论证</td></tr>
+</tbody>
+</table>
+
+<h3 class="grp">并行 <span>2 个 · 靠结构而不是靠加人</span></h3>
+<table>
+<thead><tr><th style="width:20%">动作</th><th style="width:38%">什么时候用</th><th>它做什么</th></tr></thead>
+<tbody>
+<tr><td class="k">/swarm</td><td class="q">覆盖矩阵、并行检查、已声明规则的竞赛</td><td>N 个工作者各拿一片，报告 PASS / ISSUES / BLOCKED。缺结果算gap，不算通过。不贴原始转储</td></tr>
+<tr><td class="k">/interrogate</td><td class="q">手里有 diff，想让别的模型来打破它</td><td>对抗方各自跑真代码，只有重跑仍失败的发现才留下。报告还要列出每个对抗方丢弃了什么、为什么。一个发现都不应用</td></tr>
+</tbody>
+</table>
+
+<h3 class="grp">动手与清理 <span>4 个 · 写的时候和交之前</span></h3>
+<table>
+<thead><tr><th style="width:20%">动作</th><th style="width:38%">什么时候用</th><th>它做什么</th></tr></thead>
+<tbody>
+<tr><td class="k">/tdd</td><td class="q">有便宜的本地测试路径时</td><td>写一个"因为正确原因失败"的最小测试，再修复，再重跑。测试路径昂贵或含大量集成时明确说不做</td></tr>
+<tr><td class="k">/unslop</td><td class="q">清散文，包括它自己的回复</td><td>去掉 AI 腔：空洞的承接、三段式排比、无信息量的总结</td></tr>
+<tr><td class="k">/no-comments</td><td class="q">评审前，把评论交给没写过这段的人</td><td>唤起 Comment Sicko 只读清理。保留清单只有五项：许可证头、公共 API 契约、解释代码表达不了的约束的链接、外部依赖强制的行为、prettier-ignore</td></tr>
+<tr><td class="k">/typescript-best-practices</td><td class="q">读写任何 .ts / .tsx</td><td>把类型系统纪律落到语法：可辨识联合、边界处 unknown、穷尽变体、从权威 schema 派生类型</td></tr>
+</tbody>
+</table>
+
+<h3 class="grp">验证基础设施 <span>6 个 · 把"能验"造出来</span></h3>
+<p class="grp-d">这是整套体系里最像工程而不是像提示词的一组。它生成的是可提交、可维护、可被下一个智能体调用的资产。</p>
+<table>
+<thead><tr><th style="width:26%">动作</th><th style="width:32%">什么时候用</th><th>它做什么</th></tr></thead>
+<tbody>
+<tr><td class="k">/create-verification-skill</td><td class="q">项目没有脚本化的方式证明 UI / CLI / 服务行为</td><td>面试仓库而不是面试人，产出 Launch / Doctor / Drive / Evidence / Cleanup 五段加一份特性地图。交付前自己跑通一遍，跑不通就别用</td></tr>
+<tr><td class="k">/maintain-verification-skill</td><td class="q">应用变了，特性地图开始漂</td><td>每个特性一个只读源读者并行读，再一次活体走查。结局只有三种：clean / changed（最多一个 PR 的修正）/ blocked</td></tr>
+<tr><td class="k">/create-formal-verification-skill</td><td class="q">测试够不到的竞态、重试、状态机、解析器、unsafe</td><td>挑代码里代价最高、测试覆盖最少的承诺。按问题选工具：事件顺序用 TLA+，全输入行为用能跑在代码上的验证器。必须先在故意改坏的版本上看到这条性质失败</td></tr>
+<tr><td class="k">/maintain-formal-verification-skill</td><td class="q">被验证的代码改过了</td><td>找出碰过已验代码的提交，把模型或性质更新到描述现在的代码，重跑，并判断每个失败是验证漂移还是代码 bug</td></tr>
+<tr><td class="k">/statechart</td><td class="q">拥有这个行为的人需要看见它，而不是读规格</td><td>TLA+ 模型用 TLC 查规则并给出最短 bug 路径；Lean 4 证明画成引理依赖图和证明树，标出未证缺口、失败步骤、native 代码和自定义公理。两者都出 Mermaid</td></tr>
+<tr><td class="k">/benchmark-checklist</td><td class="q">你要报告或依据一个测出来的数字</td><td>七问逐条要运行证据。说不清限制因素或有一侧没按生产调优，直接判 inconclusive</td></tr>
+</tbody>
+</table>
+
+<h3 class="grp">长跑与交付 <span>2 个 · 为人离开之后准备</span></h3>
+<table>
+<thead><tr><th style="width:20%">动作</th><th style="width:38%">什么时候用</th><th>它做什么</th></tr></thead>
+<tbody>
+<tr><td class="k">/figure-it-out</td><td class="q">没有更窄的剧本匹配：大迁移、多部分改动、你走开后会回来看的工作</td><td>在写任何代码前先设计工作流本身：可证伪的完成谓词、量化的范围、刻意偏高的严格度、风险最大的未知优先。五阶段：框定 → 设计流程 → 跑假设循环 → 留审计链 → 验证交回</td></tr>
+<tr><td class="k">/show-me-your-work</td><td class="q">长跑或无人值守的工作</td><td>一行一个决策的 TSV：时间、阶段、决策、理由、证据指针、结果。默认本地，值得让审阅者据此信任时再提交</td></tr>
+</tbody>
+</table>
+
+<h3 class="grp">写作与汇报 <span>4 个 · 让人一次读懂</span></h3>
+<table>
+<thead><tr><th style="width:20%">动作</th><th style="width:38%">什么时候用</th><th>它做什么</th></tr></thead>
+<tbody>
+<tr><td class="k">/technical-writing</td><td class="q">文档、RFC、readme、PR 描述、提交信息</td><td>分层标准：Diátaxis 定文档模式（教程/操作/参考/解释），Google 开发者风格定句子，STE 定指令，Global English 定句法</td></tr>
+<tr><td class="k">/ketchup</td><td class="q">离开一阵回来，想知道变了什么</td><td>用平实语言说清自你上次发言以来的变化，配上工作产出的截图和小图，再把每个等你决定的事列出来，让你只看回复就能定</td></tr>
+<tr><td class="k">/ketchup-video</td><td class="q">同上，但你想看而不是读</td><td>把这次追平做成带字幕的幻灯片短视频，待决事项以文字列在下面</td></tr>
+<tr><td class="k">/bro</td><td class="q">回复很专业，但你没看懂它说了什么</td><td>把最后一条消息用一个人对另一个人说话的口气重述，去术语，更短</td></tr>
+</tbody>
+</table>
+
+<h3 class="grp">元 <span>6 个 · 改造环境和它自己</span></h3>
+<p class="grp-d">这一组是整套体系能自我改进的原因。它们不解决当前任务，它们让下一次任务更难出错。</p>
+<table>
+<thead><tr><th style="width:20%">动作</th><th style="width:38%">什么时候用</th><th>它做什么</th></tr></thead>
+<tbody>
+<tr><td class="k">/reflect</td><td class="q">一个任务刚结束，而且它教会了你东西</td><td>只保留"会改变未来智能体做法"的教训，分成 Accepted / Rejected / Backlog，等你批准才改技能。一次异常只是轶事</td></tr>
+<tr><td class="k">/correct</td><td class="q">你反复纠正同一类错误</td><td>从提交、回滚、评审意见里挖出错误类别（出现两次才算一类），按架构 → 类型/lint → 测试 → 文档的顺序修，并证明每个新检查会在真实历史错误上失败</td></tr>
+<tr><td class="k">/automate-me</td><td class="q">你想要自己的 -mode 技能</td><td>从你最近的转录里挖出重复偏好，问你哪些真是你，起草 <code>&lt;你的名字&gt;-mode</code>，过一遍 unslop，再从 worktree 开 PR 让你像审代码一样审它</td></tr>
+<tr><td class="k">/setup-pstack</td><td class="q">要指定每个角色用哪个模型</td><td>探测你有哪些模型，写一条始终生效的规则（<code>~/.cursor/rules/pstack-models.mdc</code>），每个技能都读它，缺行则回落默认</td></tr>
+<tr><td class="k">/poteto-help</td><td class="q">新用户，或不知道哪个技能合适</td><td>问清你想做什么，回答那一部分，再给你一句可以直接发出去的提示词。不启动工作，因为一次运行要花真钱</td></tr>
+<tr><td class="k">/make-bot-ui</td><td class="q">想要一个页面或看板，按钮能通过 webhook 唤醒 Grok Bot</td><td>生成页面并处理 sender-key 的移交，让密钥永不进入浏览器；含 Tailscale 暴露方案</td></tr>
+</tbody>
+</table>
+</section>
+
+<section id="principles">
+<div class="num">04</div>
+<h2>24 条原则：每条一个触发条件</h2>
+<p class="sub">原则不是格言，是<b>"当 X 发生时，做 Y"</b>。触发条件写在最前面，因为不知道何时适用就等于没有这条规则。</p>
+<figure>
+<svg viewBox="0 0 880 300" role="img" aria-label="24 条原则按五组分布">
+<title>原则的五组分布</title>
+<desc>核心 10 条、架构 6 条、验证 5 条、委派 2 条、元 1 条。核心组管少做，验证组管别谎报。</desc>
+<g font-family="inherit">
+
+<text x="40" y="26" font-size="11.5" fill="#8a8781">24 条 · 按职责分五组 · 核心与验证两组构成反 slop 的全部张力</text>
+
+<text x="40" y="72" font-size="13" font-weight="600" fill="#111110">核心</text>
+<text x="150" y="72" font-size="12" fill="#8a8781" text-anchor="end">10</text>
+<g fill="#111110">
+<rect x="175" y="61" width="16" height="16"/><rect x="197" y="61" width="16" height="16"/><rect x="219" y="61" width="16" height="16"/><rect x="241" y="61" width="16" height="16"/><rect x="263" y="61" width="16" height="16"/><rect x="285" y="61" width="16" height="16"/><rect x="307" y="61" width="16" height="16"/><rect x="329" y="61" width="16" height="16"/><rect x="351" y="61" width="16" height="16"/><rect x="373" y="61" width="16" height="16"/>
+</g>
+<text x="420" y="72" font-size="12" fill="#55534f">管"少做"：能删就删，最小改动，先想数据形状</text>
+
+<text x="40" y="122" font-size="13" font-weight="600" fill="#111110">架构</text>
+<text x="150" y="122" font-size="12" fill="#8a8781" text-anchor="end">6</text>
+<g fill="#6b6862">
+<rect x="175" y="111" width="16" height="16"/><rect x="197" y="111" width="16" height="16"/><rect x="219" y="111" width="16" height="16"/><rect x="241" y="111" width="16" height="16"/><rect x="263" y="111" width="16" height="16"/><rect x="285" y="111" width="16" height="16"/>
+</g>
+<text x="420" y="122" font-size="12" fill="#55534f">管"放哪"：状态、校验、兼容层的位置</text>
+
+<text x="40" y="172" font-size="13" font-weight="600" fill="#111110">验证</text>
+<text x="150" y="172" font-size="12" fill="#8a8781" text-anchor="end">5</text>
+<g fill="#c8341a">
+<rect x="175" y="161" width="16" height="16"/><rect x="197" y="161" width="16" height="16"/><rect x="219" y="161" width="16" height="16"/><rect x="241" y="161" width="16" height="16"/><rect x="263" y="161" width="16" height="16"/>
+</g>
+<text x="420" y="172" font-size="12" fill="#55534f">管"别谎报"：什么算证据，怎么算一个单元</text>
+
+<text x="40" y="222" font-size="13" font-weight="600" fill="#111110">委派</text>
+<text x="150" y="222" font-size="12" fill="#8a8781" text-anchor="end">2</text>
+<g fill="#a5a19a">
+<rect x="175" y="211" width="16" height="16"/><rect x="197" y="211" width="16" height="16"/>
+</g>
+<text x="420" y="222" font-size="12" fill="#55534f">管"别塞满、别等人"</text>
+
+<text x="40" y="272" font-size="13" font-weight="600" fill="#111110">元</text>
+<text x="150" y="272" font-size="12" fill="#8a8781" text-anchor="end">1</text>
+<g fill="#a5a19a">
+<rect x="175" y="261" width="16" height="16"/>
+</g>
+<text x="420" y="272" font-size="12" fill="#55534f">管"别写第二遍"：同一句话说两次就去做成结构</text>
+</g>
+</svg>
+</figure>
+
+<h3 class="grp">核心 <span>10 条 · 决定建多少、何时重想</span></h3>
+<table class="pr">
+<thead><tr><th style="width:30px" class="n"></th><th style="width:26%">原则</th><th style="width:32%">触发条件</th><th>规则</th></tr></thead>
+<tbody>
+<tr><td class="n">01</td><td class="k">Laziness Protocol</td><td class="q">重构、衡量 diff 大小、想加抽象层时</td><td>偏向删除和解决问题所需的最小改动。决策只做一次，放在唯一真源后面</td></tr>
+<tr><td class="n">02</td><td class="k">Foundational Thinking</td><td class="q">写任何逻辑之前</td><td>先定核心类型与数据结构，先排脚手架与特性的顺序，先问并发参与者共享什么。结构对了，下游代码就变显然</td></tr>
+<tr><td class="n">03</td><td class="k">Redesign from First Principles</td><td class="q">把新需求整合进既有设计时</td><td>当作这个需求从第一天就是基础假设来重设计，而不是外挂上去</td></tr>
+<tr><td class="n">04</td><td class="k">Attack the Premise</td><td class="q">两个以上共享同一前提的修复都栽在同一道闸上</td><td>把前提写下来，直接测它，而不是再写一个假设它的修复</td></tr>
+<tr><td class="n">05</td><td class="k">Subtract Before You Add</td><td class="q">准备加东西、重构或重写之前</td><td>先删死代码、冗余校验、空壳引用，再在更简单的地基上盖</td></tr>
+<tr><td class="n">06</td><td class="k">Minimize Reader Load</td><td class="q">代码难追踪、评审吃力时</td><td>数一数从问题到答案隔了几层、读者脑里要存多少隐藏状态。合并只有一个调用方的包装，缩小可变作用域</td></tr>
+<tr><td class="n">07</td><td class="k">Outcome-Oriented Execution</td><td class="q">有明确阶段边界的重写与迁移</td><td>收敛到目标架构，不要用一次性兼容代码去维持好看的中间状态</td></tr>
+<tr><td class="n">08</td><td class="k">Experience First</td><td class="q">产品、体验、特性范围的取舍</td><td>选用户愉悦而不是实现方便。少而精胜过泛而糙</td></tr>
+<tr><td class="n">09</td><td class="k">Exhaust the Design Space</td><td class="q">没有先例的新交互或架构决策</td><td>先做 2–3 个互相竞争的原型，并排比较，再定</td></tr>
+<tr><td class="n">10</td><td class="k">Build the Lever</td><td class="q">任何非平凡工作，不只是批量工作</td><td>造那个能做或能证明它的工具（codemod、脚本、生成器、子智能体遵循的技能），而不是手工做。工具才是评审者能重跑的产物</td></tr>
+</tbody>
+</table>
+
+<h3 class="grp">架构 <span>6 条 · 决定状态、校验、兼容层放哪</span></h3>
+<table class="pr">
+<thead><tr><th style="width:30px" class="n"></th><th style="width:26%">原则</th><th style="width:32%">触发条件</th><th>规则</th></tr></thead>
+<tbody>
+<tr><td class="n">11</td><td class="k">Model the Domain</td><td class="q">写有状态逻辑、分支很多、同一形状假设在多个文件重复</td><td>把领域编码成一个结构（状态机、类型模型、表或注册表、reducer、边界、对的集合类型），而不是散落的条件判断</td></tr>
+<tr><td class="n">12</td><td class="k">Boundary Discipline</td><td class="q">接校验、错误处理、框架适配层时</td><td>守卫集中在系统边界（CLI、配置、网络、外部 API）；内部类型互相信任，业务逻辑是纯函数</td></tr>
+<tr><td class="n">13</td><td class="k">Type System Discipline</td><td class="q">设计类型、看函数签名、写任何静态类型语言</td><td>让非法状态无法表达；给语义基元打品牌；外部数据在边界处解析；穷尽变体；类型从权威 schema 派生</td></tr>
+<tr><td class="n">14</td><td class="k">Make Operations Idempotent</td><td class="q">设计命令、生命周期步骤、要在崩溃和重试中运行的循环</td><td>不管之前跑过多少半截，都收敛到同一个终态</td></tr>
+<tr><td class="n">15</td><td class="k">Migrate Callers Then Delete Legacy APIs</td><td class="q">引入新内部 API 而老调用者还在</td><td>同一波里迁移完调用者并删掉旧 API，不留兼容层</td></tr>
+<tr><td class="n">16</td><td class="k">Separate Before Serializing Shared State</td><td class="q">并发参与者可能写同一个文件、分支、键或对象</td><td>先消除共享；只有当"只有一个写者"是真实不变量时，才在结构上串行化</td></tr>
+</tbody>
+</table>
+
+<h3 class="grp">验证 <span>5 条 · 定义什么算证据</span></h3>
+<table class="pr">
+<thead><tr><th style="width:30px" class="n"></th><th style="width:26%">原则</th><th style="width:32%">触发条件</th><th>规则</th></tr></thead>
+<tbody>
+<tr><td class="n">17</td><td class="k">Prove It Works</td><td class="q">任务完成之后、宣布完成之前</td><td>对着真实产物验证：跑那个功能、读那个值、看那个 diff。代理指标、自我报告、"能编译"都不算。检查失败时先怀疑观测方法，再怀疑系统</td></tr>
+<tr><td class="n">18</td><td class="k">Fix Root Causes</td><td class="q">调试时</td><td>把每个症状追到系统第一次出错的地方，在那里修。只有当它处理的状态合法时，守卫才算修复</td></tr>
+<tr><td class="n">19</td><td class="k">Sequence Work into Verifiable Units</td><td class="q">多步工作（清扫、迁移、成批相似改动）与提交/PR 堆叠</td><td>切成每个都以可验证状态收尾的小单元，逐个检查再前进，并让交付顺序本身向审阅者证明自己</td></tr>
+<tr><td class="n">20</td><td class="k">Test Behavior, Not Implementation</td><td class="q">写、改、或保留一个测试时</td><td>断言代码使用者能观察到的行为。这样行为坏时它失败，只有内部改时它继续通过</td></tr>
+<tr><td class="n">21</td><td class="k">Explain the Number</td><td class="q">测量之前，以及信任、报告、依据一个数字之前</td><td>找到是什么限制了它，并排除"它测的不是你以为的那件事"</td></tr>
+</tbody>
+</table>
+
+<h3 class="grp">委派 <span>2 条 · 让并行不失控</span></h3>
+<table class="pr">
+<thead><tr><th style="width:30px" class="n"></th><th style="width:26%">原则</th><th style="width:32%">触发条件</th><th>规则</th></tr></thead>
+<tbody>
+<tr><td class="n">22</td><td class="k">Guard the Context Window</td><td class="q">上下文在填满：大输出、长文件、重复读取、扇出规划</td><td>批量送到子智能体，主线程只留摘要，不存原始载荷。理由写得很直白：上下文溢出会降低推理质量、产生压缩伪影、让进度停住</td></tr>
+<tr><td class="n">23</td><td class="k">Never Block on the Human</td><td class="q">想对可逆工作问"我要不要做 X"</td><td>做，然后呈现结果，让人事后纠偏。确认只留给不可逆动作</td></tr>
+</tbody>
+</table>
+
+<h3 class="grp">元 <span>1 条 · 把教训变成结构</span></h3>
+<table class="pr">
+<thead><tr><th style="width:30px" class="n"></th><th style="width:26%">原则</th><th style="width:32%">触发条件</th><th>规则</th></tr></thead>
+<tbody>
+<tr><td class="n">24</td><td class="k">Encode Lessons in Structure</td><td class="q">你发现自己第二次写同一条指令，或注意到一次重复的纠正</td><td>把规则编码成 lint、元数据标记、运行时检查或脚本，而不是更多文字。推论更狠：如果修复是结构性的，就只用结构性修复，指令本身是症状</td></tr>
+</tbody>
+</table>
+</section>
+
+<section id="agents">
+<div class="num">05</div>
+<h2>两个子智能体与一份契约</h2>
+<p class="sub">pstack 不靠"记得遵守"来保持一致性。它用<b>一份必读文件</b>把操作者的规则传给每一个新智能体，因为那些规则只存在于 slash 命令才能加载的技能里。</p>
+<figure>
+<svg viewBox="0 0 880 236" role="img" aria-label="worker.md 契约的传递链">
+<title>契约的传递链</title>
+<desc>主智能体 spawn 子智能体时，kickoff 第一行固定要求先读 worker.md，子智能体再 spawn 下一层时重复这一条，形成契约链。</desc>
+<g font-family="inherit">
+
+<rect x="40" y="50" width="230" height="82" fill="#111110"/>
+<text x="58" y="76" font-size="13" font-weight="600" fill="#fff">主智能体</text>
+<text x="58" y="98" font-size="11" fill="#a8a5a0">持有剧本、todo、所有 spawn</text>
+<text x="58" y="116" font-size="11" fill="#a8a5a0">它的规则只在自己的技能里</text>
+
+<line x1="270" y1="91" x2="312" y2="91" stroke="#c8341a" stroke-width="1.4"/>
+<path d="M306 86 L314 91 L306 96" fill="none" stroke="#c8341a" stroke-width="1.4"/>
+
+<rect x="316" y="50" width="230" height="82" fill="#fbf0ee" stroke="#c8341a"/>
+<text x="334" y="72" font-size="11" fill="#c8341a">kickoff 第一行</text>
+<text x="334" y="92" font-size="11.5" font-weight="600" fill="#111110">Read …/worker.md</text>
+<text x="334" y="110" font-size="11.5" font-weight="600" fill="#111110">before anything else.</text>
+
+<line x1="546" y1="91" x2="588" y2="91" stroke="#c8341a" stroke-width="1.4"/>
+<path d="M582 86 L590 91 L582 96" fill="none" stroke="#c8341a" stroke-width="1.4"/>
+
+<rect x="592" y="50" width="248" height="82" fill="#fff" stroke="#d6d3ce"/>
+<text x="610" y="76" font-size="13" font-weight="600" fill="#111110">子智能体</text>
+<text x="610" y="98" font-size="11" fill="#8a8781">读到的是操作者的规则本身，</text>
+<text x="610" y="116" font-size="11" fill="#8a8781">不是主智能体对规则的转述</text>
+
+<line x1="716" y1="132" x2="716" y2="156" stroke="#b9b5ae" stroke-width="1.2" stroke-dasharray="3 3"/>
+<text x="716" y="174" font-size="11" fill="#8a8781" text-anchor="middle">它再 spawn 时，重复同一条</text>
+
+<line x1="40" y1="196" x2="840" y2="196" stroke="#e4e1dc"/>
+<text x="40" y="218" font-size="11.5" fill="#55534f">契约内容只有八条：不加额外闸门、没有门槛时"不比基线差且自测通过"、只为止不住的失败或用户会撞到的 bug 停下、</text>
+<text x="40" y="234" font-size="11.5" fill="#55534f">不调用会弹问题给人的工具、PR 永远开成 ready、标题与正文格式固定、证据放附件不放正文。</text>
+</g>
+</svg>
+</figure>
+
+<h3 class="grp">两个人格 <span>不是两个技能</span></h3>
+<table>
+<thead><tr><th style="width:22%">名称</th><th style="width:26%">类型</th><th>职责与约束</th></tr></thead>
+<tbody>
+<tr><td class="k">poteto-agent</td><td class="q">subagent_type，会写代码</td><td>任何剧本步骤里直接 spawn 的子智能体都必须用它。它在做任何事之前，先读完 poteto-mode 的 SKILL.md 全文，包括内联的原则索引。换成 <code>generalPurpose</code> 会跳过这次阅读，然后漂移。默认模型 opus 5.5 xhigh</td></tr>
+<tr><td class="k">comment-sicko</td><td class="q">subagent_type，只读</td><td>评论审查者。开场白是固定的三句话。它只碰评论、只标注重构目标，绝不写应用代码。不确定保留条款是否适用时，评论就死</td></tr>
+</tbody>
+</table>
+</section>
+
+<section id="choose">
+<div class="num">06</div>
+<h2>怎么选：一条主路径加三条岔路</h2>
+<p class="sub">绝大多数时候你不需要选。<b>说清目标和验收条件，路由器自己匹配</b>。类型名只在你要覆盖默认行为时才出现。</p>
+<figure>
+<svg viewBox="0 0 880 300" role="img" aria-label="从目标到交付的主路径">
+<title>主路径</title>
+<desc>五段主路径：理解、定形状、构建、验证、交付，每段下方列出对应可用的剧本与动作；另有三条岔路处理说不清、要并行、要无人值守的情况。</desc>
+<defs><marker id="a4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="#8a8781" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<g font-family="inherit">
+
+<text x="40" y="26" font-size="11.5" fill="#8a8781">主路径 · 每一段都能被跳过，但不能被颠倒</text>
+
+<rect x="40" y="44" width="144" height="60" fill="#111110"/>
+<text x="56" y="68" font-size="13" font-weight="600" fill="#fff">理解</text>
+<text x="56" y="88" font-size="10.5" fill="#a8a5a0">how · why · teach</text>
+
+<rect x="204" y="44" width="144" height="60" fill="#3a3936"/>
+<text x="220" y="68" font-size="13" font-weight="600" fill="#fff">定形状</text>
+<text x="220" y="88" font-size="10.5" fill="#d8d5d0">architect · arena</text>
+
+<rect x="368" y="44" width="144" height="60" fill="#6b6862"/>
+<text x="384" y="68" font-size="13" font-weight="600" fill="#fff">构建</text>
+<text x="384" y="88" font-size="10.5" fill="#e8e5e0">feature · bug fix</text>
+
+<rect x="532" y="44" width="144" height="60" fill="#a5a19a"/>
+<text x="548" y="68" font-size="13" font-weight="600" fill="#fff">验证</text>
+<text x="548" y="88" font-size="10.5" fill="#fff">verify skill · 七问</text>
+
+<rect x="696" y="44" width="144" height="60" fill="#c8341a"/>
+<text x="712" y="68" font-size="13" font-weight="600" fill="#fff">交付</text>
+<text x="712" y="88" font-size="10.5" fill="#fdf0ed">PR · babysit · shipping</text>
+
+<path d="M187 74 L199 74" fill="none" stroke="#8a8781" stroke-width="1.4" marker-end="url(#a4)"/>
+<path d="M351 74 L363 74" fill="none" stroke="#8a8781" stroke-width="1.4" marker-end="url(#a4)"/>
+<path d="M515 74 L527 74" fill="none" stroke="#8a8781" stroke-width="1.4" marker-end="url(#a4)"/>
+<path d="M679 74 L691 74" fill="none" stroke="#8a8781" stroke-width="1.4" marker-end="url(#a4)"/>
+
+<text x="40" y="142" font-size="11.5" font-weight="600" fill="#111110">三条岔路</text>
+
+<rect x="40" y="158" width="256" height="72" fill="#fff" stroke="#d6d3ce"/>
+<text x="58" y="180" font-size="12.5" font-weight="600" fill="#111110">说不清要什么</text>
+<text x="58" y="200" font-size="11" fill="#55534f">/in-your-own-words 先说一遍</text>
+<text x="58" y="216" font-size="11" fill="#55534f">/reframe 借邻域术语重述</text>
+
+<rect x="312" y="158" width="256" height="72" fill="#fff" stroke="#d6d3ce"/>
+<text x="330" y="180" font-size="12.5" font-weight="600" fill="#111110">要并行</text>
+<text x="330" y="200" font-size="11" fill="#55534f">同一简报 → /arena</text>
+<text x="330" y="216" font-size="11" fill="#55534f">不同切片 → /swarm</text>
+
+<rect x="584" y="158" width="256" height="72" fill="#fff" stroke="#d6d3ce"/>
+<text x="602" y="180" font-size="12.5" font-weight="600" fill="#111110">要无人值守</text>
+<text x="602" y="200" font-size="11" fill="#55534f">先挣信任 → 再 /figure-it-out</text>
+<text x="602" y="216" font-size="11" fill="#55534f">再 autopilot-stack / full</text>
+
+<line x1="40" y1="258" x2="840" y2="258" stroke="#e4e1dc"/>
+<text x="40" y="280" font-size="11.5" fill="#8a8781">最有用的一条纪律：不要在提示词里列举技能名。那会把编排权抢回来，打乱剧本已经排好的顺序。</text>
+</g>
+</svg>
+</figure>
+<div class="note"><b>一条经验法则：</b>如果你发现自己正在描述"先做什么、再做什么"，说明该把这段话删掉，只留目标和验收条件。步骤是剧本的职责。</div>
+</section>
+
+<footer>
+数据来源：<code>/Users/junjian/GitHub/junjian/skills/plugins/pstack</code> 下的 59 个 SKILL.md、22 个 playbook、2 个 agent 定义与 docs/guide。<br>
+所有条目描述取自各文件 frontmatter 与正文首段，未做外部补充。数量与 README 的"60+"存在差异，原因见第 00 节。
+</footer>
+
+</div>
+</body>
+</html>
