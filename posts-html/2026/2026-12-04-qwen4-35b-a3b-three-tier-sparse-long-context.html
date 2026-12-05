@@ -1,0 +1,924 @@
+<!DOCTYPE html>
+<!--
+  ════════════════════════════════════════════════════════════════════════════
+  ai-research-doc · 骨架模板（风格唯一来源）
+  ════════════════════════════════════════════════════════════════════════════
+  用法：不要手抄本文件。用 scripts/build_doc.py 从这里读骨架：
+      python3 scripts/build_doc.py out.html --title "..." --kicker "..." \
+              --lead "..." --date 2026-12-04 --sections ch01.html ch02.html
+  或（不想用脚本时）复制本文件，把 main 里那个「章节占位标记」逐段替换为章节内容。
+  ⚠ 骨架正文里那个占位标记必须恰好出现 1 次 —— 注释里也不要再写它，
+    否则字符串替换会命中多次、成品内容静默翻倍（build_doc.py 会断言拦截）。
+
+  三条铁律：
+    1. 只用本文件已定义的 class，不要自造类名。自造类名 = 风格漂移。
+    2. 只用 :root 里已定义的 CSS 变量取色，SVG 里 fill/stroke 显式写 hex
+       （hex 必须来自 references/html-contract.md 的配色表）。
+    3. 零外部依赖：不引 CDN 字体 / 图标库 / 图表库 / 图片外链。
+       字体走系统栈，图表手写 SVG，位图必须 base64 内嵌。
+  ════════════════════════════════════════════════════════════════════════════
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Qwen4-35B-A3B 用 3B 激活与 30 层线性、10 层稀疏注意力，把 1M 上下文的 KV 从 80 GiB 压到 8 GiB。但它不是更小的旗舰：高难度编码落后 125B 前代 11 分，12 项评测对半分。本文拆开三级稀疏与显存账本。">
+<meta name="keywords" content="qwen4-35b-a3b, moe, sparse-attention, linear-attention, kv-cache, long-context">
+<meta name="author" content="军舰">
+<meta name="date" content="2026-12-04">
+<title>Qwen4-35B-A3B 研究：三级稀疏如何改写长上下文成本</title>
+<style>
+/* ═══════════════ 1. 设计令牌（唯一取色来源） ═══════════════ */
+:root{
+  /* 纸面与文字三级灰阶 —— 全部 ≥3.0 对比度（纸白底 #FBFAF7） */
+  --paper:#FBFAF7;      /* 页面底色 */
+  --card:#FFFFFF;       /* 卡片底色 */
+  --ink:#16181D;        /* ≈9.9  正文 / 标题 */
+  --ink2:#333941;       /* ≈4.2  导语 / 表头 / 图注强调 */
+  --ink3:#4A505A;       /* ≈3.0  图注 / meta / 来源 / 坐标轴标签 */
+  /* 线条 */
+  --line:#E3DFD6;       /* 常规描边 */
+  --line2:#EFEBE2;      /* 表格斑马纹 / 浅分隔 */
+  /* 语义色：原色只用于色块 / 底纹 / 描边 */
+  --amber:#B45309;  --green:#2E7D32;  --blue:#2F6FB0;
+  --teal:#0F766E;   --purple:#6D3FB5; --red:#B3261E;
+  /* 语义色的「文字版」：凡当文字用一律用 -t，确保小字 ≥3.0 */
+  --amber-t:#8F3F06; --green-t:#1B5820; --blue-t:#1F5288;
+  --teal-t:#0A5750;  --purple-t:#5A3099; --red-t:#8E1C16;
+  /* 语义浅底（airiness 靠浅底纹获得，不靠把字冲淡） */
+  --amberbg:#FBF1E4; --greenbg:#EAF4EA; --bluebg:#E9F1F9;
+  --tealbg:#E6F2F1;  --purplebg:#F0EAF9; --redbg:#FBEAE8;
+  /* 语义浅底的配套描边（= 浅底色压暗一档） */
+  --amberline:#EBD9BF; --greenline:#CFE3CF; --blueline:#CBDCEE;
+  --tealline:#C6DFDC;  --purpleline:#DCCEEF; --redline:#F0CFCB;
+  /* 尺度 */
+  --maxw:1060px; --radius:10px; --gap:24px;
+}
+
+/* ═══════════════ 2. 基础排版 ═══════════════ */
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font:16px/1.75 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",
+       "PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  /* 全局兜底：防止长 token 撑破页面（坑 #12） */
+  overflow-wrap:break-word;
+}
+.wrap{max-width:var(--maxw); margin:0 auto; padding:0 24px}
+h1,h2,h3,h4{line-height:1.35; margin:0 0 .5em; font-weight:650; letter-spacing:-.01em}
+h1{font-size:34px}
+h2{font-size:25px}
+h3{font-size:19px}
+h4{font-size:16px}
+p{margin:0 0 1em}
+a{color:var(--blue-t); text-decoration:none; border-bottom:1px solid var(--line)}
+a:hover{border-bottom-color:var(--blue-t)}
+strong{font-weight:650}
+ul,ol{margin:0 0 1em; padding-left:1.4em}
+li{margin:.3em 0}
+hr{border:0; border-top:1px solid var(--line); margin:32px 0}
+
+/* 行内代码 / 代码块：绝不加 white-space:nowrap（坑 #12） */
+code{
+  font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--line2); padding:1px 5px; border-radius:4px;
+  overflow-wrap:anywhere;
+}
+pre{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:14px 16px; overflow-x:auto; margin:0 0 1em;
+}
+pre code{background:none; padding:0; font-size:13.5px; line-height:1.65}
+
+/* ═══════════════ 3. 页首（hero） ═══════════════ */
+header.hero{padding:64px 0 36px; border-bottom:1px solid var(--line)}
+.kicker{
+  font-size:12.5px; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--amber-t); font-weight:650; margin:0 0 14px;
+}
+header.hero h1{margin:0 0 16px; max-width:22em}
+.lead{font-size:18px; color:var(--ink2); margin:0 0 20px; max-width:44em}
+.meta{font-size:13px; color:var(--ink3); display:flex; flex-wrap:wrap; gap:6px 18px}
+.meta span::before{content:"·"; margin-right:18px; color:var(--line)}
+.meta span:first-child::before{content:none; margin:0}
+
+/* ═══════════════ 4. 粘性目录 ═══════════════ */
+nav{
+  position:sticky; top:0; z-index:20;
+  background:rgba(251,250,247,.92); backdrop-filter:saturate(1.4) blur(8px);
+  border-bottom:1px solid var(--line);
+}
+nav .wrap{display:flex; gap:4px; overflow-x:auto; padding-top:8px; padding-bottom:8px}
+nav a{
+  flex:0 0 auto; font-size:13.5px; color:var(--ink2);
+  padding:5px 10px; border-radius:6px; border:0; white-space:nowrap;
+}
+nav a:hover{background:var(--line2); color:var(--ink)}
+/* 锚点跳转留白：否则标题被粘性导航压住（坑 #15） */
+section{scroll-margin-top:24px}
+
+/* ═══════════════ 5. 章节 ═══════════════ */
+main{padding:8px 0 72px}
+section{padding:60px 0 0}
+section>h2{display:flex; align-items:baseline; gap:12px; margin-bottom:20px}
+section>h2 .num{
+  font-size:13px; font-weight:700; letter-spacing:.06em;
+  color:var(--amber-t); flex:0 0 auto;
+}
+.sub{font-size:14.5px; color:var(--ink3); margin:-10px 0 22px}
+
+/* ═══════════════ 6. 卡片与栅格（子项必须 min-width:0，坑 #10） ═══════════════ */
+.card{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:20px 22px; margin:0 0 var(--gap); min-width:0;
+}
+.card>h3,.card>h4{margin-top:0}
+.card>:last-child{margin-bottom:0}
+.grid2,.grid3{display:grid; gap:var(--gap); margin:0 0 var(--gap)}
+.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid2>*,.grid3>*,.axis>div{min-width:0}
+@media(max-width:860px){ .grid2,.grid3{grid-template-columns:minmax(0,1fr)} }
+
+/* 语义底纹卡片：底色用 *bg，描边用 *line，标题文字用 *-t */
+.card.amber{background:var(--amberbg); border-color:var(--amberline)}
+.card.green{background:var(--greenbg); border-color:var(--greenline)}
+.card.blue{background:var(--bluebg);  border-color:var(--blueline)}
+.card.teal{background:var(--tealbg);  border-color:var(--tealline)}
+.card.purple{background:var(--purplebg); border-color:var(--purpleline)}
+.card.red{background:var(--redbg);   border-color:var(--redline)}
+.card.amber h3,.card.amber h4{color:var(--amber-t)}
+.card.green h3,.card.green h4{color:var(--green-t)}
+.card.blue h3,.card.blue h4{color:var(--blue-t)}
+.card.teal h3,.card.teal h4{color:var(--teal-t)}
+.card.purple h3,.card.purple h4{color:var(--purple-t)}
+.card.red h3,.card.red h4{color:var(--red-t)}
+
+/* 结论框（每章末尾的判断） */
+.verdict{
+  border-left:3px solid var(--amber); background:var(--amberbg);
+  border-radius:0 var(--radius) var(--radius) 0;
+  padding:16px 20px; margin:20px 0 0;
+}
+.verdict h4{color:var(--amber-t); margin:0 0 6px; font-size:15px}
+.verdict p:last-child{margin-bottom:0}
+
+/* 提示框（中性） */
+.callout{
+  border:1px dashed var(--line); border-radius:var(--radius);
+  padding:14px 18px; margin:0 0 var(--gap); color:var(--ink2); font-size:15px;
+}
+.callout>:last-child{margin-bottom:0}
+
+/* ═══════════════ 7. 数据元件 ═══════════════ */
+.stat{display:flex; flex-direction:column; gap:2px; min-width:0}
+.stat .v{font-size:30px; font-weight:700; line-height:1.15; color:var(--ink)}
+.stat .u{font-size:12.5px; color:var(--ink3)}
+.tag,.pill{
+  display:inline-block; font-size:11.5px; font-weight:600; line-height:1;
+  padding:4px 8px; border-radius:999px; margin:0 4px 4px 0;
+  background:var(--line2); color:var(--ink2);
+}
+.tag.amber{background:var(--amberbg); color:var(--amber-t)}
+.tag.green{background:var(--greenbg); color:var(--green-t)}
+.tag.blue{background:var(--bluebg);  color:var(--blue-t)}
+.tag.teal{background:var(--tealbg);  color:var(--teal-t)}
+.tag.purple{background:var(--purplebg); color:var(--purple-t)}
+.tag.red{background:var(--redbg);   color:var(--red-t)}
+
+/* 键值表（紧凑事实列表） */
+.kv{display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:0 0 1em; font-size:15px}
+.kv dt{color:var(--ink3); white-space:nowrap}
+.kv dd{margin:0; min-width:0}
+
+/* 步骤条（上手路径 / 落地顺序） */
+.steps{list-style:none; padding:0; margin:0 0 var(--gap); counter-reset:st}
+.steps>li{
+  position:relative; padding:0 0 18px 38px; margin:0;
+  border-left:1px solid var(--line); counter-increment:st;
+}
+.steps>li:last-child{border-left-color:transparent; padding-bottom:0}
+.steps>li::before{
+  content:counter(st); position:absolute; left:-13px; top:0;
+  width:26px; height:26px; border-radius:50%;
+  background:var(--card); border:1px solid var(--line);
+  color:var(--amber-t); font-size:12.5px; font-weight:700;
+  display:flex; align-items:center; justify-content:center;
+}
+.steps>li>b{display:block; margin-bottom:2px}
+
+/* ═══════════════ 8. 表格 ═══════════════ */
+.tw{overflow-x:auto; margin:0 0 var(--gap)}   /* 表内横向滚动是设计内的 */
+table{width:100%; border-collapse:collapse; font-size:14.5px; background:var(--card)}
+caption{caption-side:top; text-align:left; font-size:13px; color:var(--ink3); padding-bottom:8px}
+th,td{padding:9px 12px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top}
+thead th{
+  font-size:12.5px; letter-spacing:.04em; color:var(--ink2);
+  border-bottom:1.5px solid var(--ink3); white-space:nowrap;
+}
+tbody tr:nth-child(even){background:var(--line2)}
+td.num,th.num{text-align:right; font-variant-numeric:tabular-nums}
+/* 窄屏：表格转块级横向滚动，绝不允许撑破页面（坑 #10 / [C]） */
+@media(max-width:760px){ table{display:block; overflow-x:auto} }
+
+/* ═══════════════ 9. 图表（手写 SVG） ═══════════════ */
+figure{margin:0 0 32px; min-width:0}
+.fig-box{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:16px; overflow-x:auto; min-width:0;
+}
+.fig-box svg{display:block; width:100%; height:auto; min-width:600px}
+figcaption{font-size:13px; color:var(--ink3); margin-top:10px; line-height:1.6}
+figcaption b{color:var(--ink2); font-weight:650}
+/* 位图（仅在无法用 SVG 表达时使用，必须 base64 内嵌） */
+figure img{display:block; max-width:100%; height:auto; border-radius:6px; margin:0 auto}
+
+/* ═══════════════ 10. 来源与页脚 ═══════════════ */
+.src{font-size:13px; color:var(--ink3); margin:6px 0 0}
+.src a{color:var(--ink3); border-bottom-color:var(--line)}
+ol.refs{font-size:13.5px; color:var(--ink2); padding-left:1.6em}
+ol.refs li{margin:.45em 0}
+ol.refs .t{color:var(--ink3)}
+footer{
+  border-top:1px solid var(--line); padding:28px 0 56px;
+  font-size:13px; color:var(--ink3);
+}
+footer .wrap{display:flex; flex-wrap:wrap; gap:8px 24px; justify-content:space-between}
+footer .copy{white-space:nowrap}   /* 版权行不折行，避免「© 2026」与主体被拆开 */
+
+/* ═══════════════ 11. 打印 ═══════════════ */
+@media print{
+  nav{display:none}
+  section{padding-top:28px; break-inside:avoid}
+  figure,.card,.verdict{break-inside:avoid}
+  body{background:#fff}
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="kicker">AI 技术研究</p>
+    <h1>Qwen4-35B-A3B 研究：三级稀疏如何改写长上下文成本</h1>
+    <p class="lead">Qwen4-35B-A3B 用 3B 激活参数把百万上下文的 KV 缓存从 80 GiB 压到 8 GiB，这是结构性变化。但它并非更小的旗舰——高难度编码落后 125B 前代 11 分，12 项核心评测恰好对半分。这份研究拆开它的三级稀疏、显存账本与真实适用边界。</p>
+    <div class="meta">
+      <span>2026-12-04</span>
+      <span>军舰</span>
+      <span>单卡百万上下文的三级稀疏</span>
+      <span>单文件 HTML · 零外部依赖</span>
+    </div>
+  </div>
+</header>
+
+<nav>
+  <div class="wrap">
+    <!-- 目录项由 build_doc.py 从各章节的 data-nav 自动生成；手写时按需增删 -->
+    <!--NAV_START-->
+    <a href="#s01">01 摘要：六条判断</a>
+    <a href="#s02">02 定位：三个口径的陷阱</a>
+    <a href="#s03">03 架构与数据流</a>
+    <a href="#s04">04 长上下文的两种注意力</a>
+    <a href="#s05">05 22B 的外挂：查表与投机</a>
+    <a href="#s06">06 显存与长上下文账本</a>
+    <a href="#s07">07 能力实测与证据</a>
+    <a href="#s08">08 与同类方案对比</a>
+    <a href="#s09">09 局限与失效边界</a>
+    <a href="#s10">10 落地路径</a>
+    <a href="#s11">11 结论与判断</a>
+    <a href="#s12">12 参考来源</a>
+    <!--NAV_END-->
+  </div>
+</nav>
+
+<main>
+<div class="wrap">
+
+<section id="s01" data-nav="摘要：六条判断">
+  <h2><span class="num">01</span>摘要：六条判断</h2>
+  <p class="sub">如果只读一页，这六句话是这份研究的全部结论。</p>
+  <div class="grid3">
+    <div class="card"><div class="stat"><span class="v">3B</span><span class="u">每 token 激活参数</span></div></div>
+    <div class="card"><div class="stat"><span class="v">1,048,576</span><span class="u">原生上下文 token</span></div></div>
+    <div class="card"><div class="stat"><span class="v">8 GiB</span><span class="u">1M 上下文的 KV 缓存</span></div></div>
+  </div>
+  <p>2026 年 12 月 4 日，阿里千问开源 Qwen4 系列首个开放权重模型 Qwen4-35B-A3B，Apache 2.0，同步放出 BF16 与 FP8 两个检查点。它有 35B 主干参数、每 token 约 3B 激活、256 个路由专家、原生文本与图像与视频输入，以及约 105 万 token 的上下文窗口。</p>
+  <ol>
+    <li><strong>真正的卖点不是"35B"，是"30 层线性注意力 + 10 层稀疏注意力"把长上下文的边际成本改写了。</strong>1M token 的 KV 缓存只需 8 GiB（NVFP4），而不是全注意力下的 80 GiB。这是工程可落地性的变化，比任何跑分都重要。</li>
+    <li><strong>"35B" 是三个口径里最小的那个。</strong>主干 35B、完整权重约 56.8B（含 20.5B N-gram 表与 2B MTP 头）、BF16 主干装载 72.7 GB。三个数字都不能混用。</li>
+    <li><strong>它是"效率赢、天花板输"的定位。</strong>仓库级软件工程、医疗推理、视频理解上反超 125B 的 Qwen3.8-Flash-Next；但高难度编码 FrontierCode-AA 2.0 只有 16.1 对 27.1，终端操作与 GPQA 也落后。</li>
+    <li><strong>架构是零件升级，不是推倒重来。</strong>骨架沿用 8 月的 Qwen3.8-Flash-Next（125B/6B 激活），"Qwen4-Exp" 运行时标识两者共用，只按 checkpoint 形状分流。社区量化经验大概率可复用，这是好消息。</li>
+    <li><strong>生态适配比模型本身更决定成败。</strong>3B 激活意味着解码步只有约 4 ms，CPU 调度、内核启动、采样掩码这些"与模型无关"的开销全部暴露。vLLM 为此专门合并 MTP 草稿步、并行化采样掩码、上 PDL——这类收益只有引擎方配合才能拿到。</li>
+    <li><strong>它适合当"第二档模型"，不适合当主力编程智能体。</strong>长文档分析、企业知识库、高并发线上服务、端侧私有化是它的位置；高难度代码与长程终端自动化请留给更大或更专的模型。</li>
+  </ol>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>Qwen4-35B-A3B 的价值在于"把百万上下文的成本从几十 GB 压到个位数 GB"，而不在于"35B 打败 125B"。前者是结构性优势，后者是选择性优势——它在 12 项核心评测里反超 6 项、落后 6 项，恰好说明这条边界在哪里。</p>
+  </div>
+</section>
+
+<section id="s02" data-nav="定位：三个口径的陷阱">
+  <h2><span class="num">02</span>定位：三个口径的陷阱</h2>
+  <p class="sub">"35B-A3B" 这个命名里藏了三个不同的事实，混用会直接算错成本。</p>
+  <p>一个 MoE 模型的规模，至少有四个互不相等的数字。行业习惯用第一个去推算第四个，这是本地部署踩坑最集中的地方。</p>
+  <div class="tw">
+    <table>
+      <caption>表 1 · 四个规模指标：各是什么、能不能省、常见误用</caption>
+      <thead>
+        <tr><th>指标</th><th class="num">Qwen4-35B-A3B</th><th>决定什么</th><th>能否省掉</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><strong>总参数</strong>（主干）</td><td class="num">35B</td><td>能力上限、权重文件体积</td><td>不能</td></tr>
+        <tr><td><strong>激活参数</strong></td><td class="num">约 3B</td><td>每 token 的浮点计算量、解码速度</td><td>—（这是算力，不是存储）</td></tr>
+        <tr><td><strong>完整权重</strong></td><td class="num">约 56.8B</td><td>下载体积、磁盘占用</td><td>N-gram 表可卸载到主机内存或 SSD</td></tr>
+        <tr><td><strong>KV 缓存</strong>（1M 上下文）</td><td class="num">8 GiB</td><td>长上下文时的显存增量</td><td>只有 10 层 QSA 产生 KV</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>这四个数字的排列组合解释了一个很反直觉的现象：为什么一个"3B 激活"的模型，在 24GB 消费级显卡上要用 4-bit 且只能跑短上下文；而一个"125B"的上一代模型，在数据中心卡上反而更吃紧。</p>
+  <div class="grid2">
+    <div class="card blue">
+      <h3>激活参数省的是算力</h3>
+      <p>256 个专家里每个 token 只走 8 个加 1 个共享专家，所以每步矩阵乘的量级接近 3B 稠密模型。这让解码快、单请求延迟低。</p>
+      <p>但它<strong>不减少一个字节的权重</strong>——下一个 token 路由到哪个专家是未知的，全部专家必须常驻。</p>
+    </div>
+    <div class="card amber">
+      <h3>权重决定的是存量</h3>
+      <p>BF16 主干 72.7 GB、FP8 主干 39.7 GB、INT4 约 20.5–24.7 GB。这些是"开机就要占住"的量，与请求长度无关。</p>
+      <p>真正的搬运空间在 20.5B 的 N-gram 表：它按行查表、每 token 只读少数几行，因此可以放到主机内存甚至 SSD，代价是掉一点延迟。</p>
+    </div>
+  </div>
+  <p>第三层误解更隐蔽：把"百万上下文"当成"百万上下文的成本"。官方口径里这 1M 是<em>最大可接受序列长度</em>，不是"免费装得下"。预填充的算力、激活内存、输入处理开销依然随长度线性甚至更快增长，只是 KV 这一项被架构压住了。</p>
+  <div class="callout">
+    <p><strong>判别式。</strong>估算一个 MoE 模型的显存，写三行就够：<code>显存 ≈ 权重 / 量化比 + KV(上下文长度) + 激活与框架开销</code>。第二项才是长上下文的分水岭，而它只跟注意力结构有关，跟总参数无关。把 35B 代进第二项是错的，把 3B 代进第一项也是错的。</p>
+  </div>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>"35B-A3B" 里，35B 是营销与能力标签，3B 是算力标签，56.8B 是磁盘标签，8 GiB 是显存标签。选型时只要有一个标签用错，容量规划就会差一个数量级。</p>
+  </div>
+</section>
+
+<section id="s03" data-nav="架构与数据流">
+  <h2><span class="num">03</span>架构与数据流</h2>
+  <p class="sub">40 层按 3∶1 循环排布，只有 1/4 的层产生 KV 缓存。</p>
+  <p>Qwen4-35B-A3B 的文本解码器是 40 层、隐藏维 2048。这 40 层不是同构的，而是重复 10 次的四层单元：前 3 层用 Gated DeltaNet（线性注意力），第 4 层用 Qwen Sparse Attention（QSA，稀疏注意力）。每一个注意力层之后都接一个 MoE 前馈。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 445" role="img" aria-label="架构图：整体流程为 Token 与视觉输入经 Embedding 进入 10 个重复块，再经 RMSNorm 与 LM Head 输出；单块内部是三个 Gated DeltaNet 层加一个 QSA 层，每层后接 MoE">
+        <text x="40" y="32" text-anchor="start" font-size="15" fill="#16181D">整体：40 层 = 10 × 4 层</text>
+        <rect x="40" y="56" width="112" height="54" rx="6" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.5"/>
+        <text x="96" y="88" text-anchor="middle" font-size="13" fill="#1F5288">Token + 视觉</text>
+        <line x1="152" y1="83" x2="172" y2="83" stroke="#4A505A" stroke-width="1.5" marker-end="url(#arrow1)"/>
+        <rect x="176" y="56" width="148" height="54" rx="6" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.5"/>
+        <text x="250" y="88" text-anchor="middle" font-size="13" fill="#1F5288">Embedding 2048</text>
+        <line x1="324" y1="83" x2="344" y2="83" stroke="#4A505A" stroke-width="1.5" marker-end="url(#arrow1)"/>
+        <rect x="348" y="56" width="250" height="54" rx="6" fill="#FBF1E4" stroke="#B45309" stroke-width="1.5"/>
+        <text x="473" y="88" text-anchor="middle" font-size="13" fill="#8F3F06">10 × Block（共 40 层）</text>
+        <line x1="598" y1="83" x2="618" y2="83" stroke="#4A505A" stroke-width="1.5" marker-end="url(#arrow1)"/>
+        <rect x="622" y="56" width="120" height="54" rx="6" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.5"/>
+        <text x="682" y="88" text-anchor="middle" font-size="13" fill="#1F5288">RMSNorm</text>
+        <line x1="742" y1="83" x2="762" y2="83" stroke="#4A505A" stroke-width="1.5" marker-end="url(#arrow1)"/>
+        <rect x="766" y="56" width="154" height="54" rx="6" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.5"/>
+        <text x="843" y="88" text-anchor="middle" font-size="13" fill="#1F5288">LM Head 248K</text>
+        <path d="M473,110 V178" stroke="#4A505A" stroke-width="1.4" stroke-dasharray="4 4" fill="none"/>
+        <path d="M467,178 L479,178 L473,186 z" fill="#4A505A"/>
+        <text x="40" y="200" text-anchor="start" font-size="15" fill="#16181D">单块内部：3 层线性 + 1 层稀疏</text>
+        <text x="135" y="232" text-anchor="middle" font-size="11" fill="#4A505A">第 1 层</text>
+        <text x="357" y="232" text-anchor="middle" font-size="11" fill="#4A505A">第 2 层</text>
+        <text x="579" y="232" text-anchor="middle" font-size="11" fill="#4A505A">第 3 层</text>
+        <text x="801" y="232" text-anchor="middle" font-size="11" fill="#4A505A">第 4 层</text>
+        <rect x="40" y="244" width="190" height="58" rx="6" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.5"/>
+        <text x="135" y="270" text-anchor="middle" font-size="13" fill="#1F5288">Gated DeltaNet</text>
+        <text x="135" y="288" text-anchor="middle" font-size="11" fill="#1F5288">32 V 头 / 16 QK 头</text>
+        <rect x="262" y="244" width="190" height="58" rx="6" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.5"/>
+        <text x="357" y="270" text-anchor="middle" font-size="13" fill="#1F5288">Gated DeltaNet</text>
+        <text x="357" y="288" text-anchor="middle" font-size="11" fill="#1F5288">固定大小状态</text>
+        <rect x="484" y="244" width="190" height="58" rx="6" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.5"/>
+        <text x="579" y="270" text-anchor="middle" font-size="13" fill="#1F5288">Gated DeltaNet</text>
+        <text x="579" y="288" text-anchor="middle" font-size="11" fill="#1F5288">固定大小状态</text>
+        <rect x="706" y="244" width="190" height="58" rx="6" fill="#F0EAF9" stroke="#6D3FB5" stroke-width="1.5"/>
+        <text x="801" y="270" text-anchor="middle" font-size="13" fill="#5A3099">QSA 稀疏注意力</text>
+        <text x="801" y="288" text-anchor="middle" font-size="11" fill="#5A3099">512 块 = 2048 token</text>
+        <line x1="230" y1="273" x2="258" y2="273" stroke="#4A505A" stroke-width="1.5" marker-end="url(#arrow1)"/>
+        <line x1="452" y1="273" x2="480" y2="273" stroke="#4A505A" stroke-width="1.5" marker-end="url(#arrow1)"/>
+        <line x1="674" y1="273" x2="702" y2="273" stroke="#4A505A" stroke-width="1.5" marker-end="url(#arrow1)"/>
+        <line x1="135" y1="302" x2="135" y2="326" stroke="#4A505A" stroke-width="1.5" marker-end="url(#arrow1)"/>
+        <line x1="357" y1="302" x2="357" y2="326" stroke="#4A505A" stroke-width="1.5" marker-end="url(#arrow1)"/>
+        <line x1="579" y1="302" x2="579" y2="326" stroke="#4A505A" stroke-width="1.5" marker-end="url(#arrow1)"/>
+        <line x1="801" y1="302" x2="801" y2="326" stroke="#4A505A" stroke-width="1.5" marker-end="url(#arrow1)"/>
+        <rect x="40" y="330" width="190" height="56" rx="6" fill="#E6F2F1" stroke="#0F766E" stroke-width="1.5"/>
+        <text x="135" y="356" text-anchor="middle" font-size="12.5" fill="#0A5750">MoE · top-8</text>
+        <text x="135" y="372" text-anchor="middle" font-size="11" fill="#0A5750">256 专家 + 1 共享</text>
+        <rect x="262" y="330" width="190" height="56" rx="6" fill="#E6F2F1" stroke="#0F766E" stroke-width="1.5"/>
+        <text x="357" y="356" text-anchor="middle" font-size="12.5" fill="#0A5750">MoE · top-8</text>
+        <text x="357" y="372" text-anchor="middle" font-size="11" fill="#0A5750">专家中间维 512</text>
+        <rect x="484" y="330" width="190" height="56" rx="6" fill="#E6F2F1" stroke="#0F766E" stroke-width="1.5"/>
+        <text x="579" y="356" text-anchor="middle" font-size="12.5" fill="#0A5750">MoE · top-8</text>
+        <text x="579" y="372" text-anchor="middle" font-size="11" fill="#0A5750">专家中间维 512</text>
+        <rect x="706" y="330" width="190" height="56" rx="6" fill="#E6F2F1" stroke="#0F766E" stroke-width="1.5"/>
+        <text x="801" y="356" text-anchor="middle" font-size="12.5" fill="#0A5750">MoE · top-8</text>
+        <text x="801" y="372" text-anchor="middle" font-size="11" fill="#0A5750">唯一产生 KV 的分支</text>
+        <text x="40" y="418" text-anchor="start" font-size="11" fill="#4A505A">每层注意力与 MoE 前后均经过 4 流门控残差（瓶颈秩 256）；索引器按 4 token 分块打分，预算 512 块</text>
+        <defs>
+          <marker id="arrow1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#4A505A"/>
+          </marker>
+        </defs>
+      </svg>
+    </div>
+    <figcaption><b>图 1 · 40 层按 3∶1 循环，仅第 4 层产生 KV。</b>前三层线性注意力把历史压进固定大小状态，第四层稀疏注意力才保留可检索的 KV 块——这是 1M 上下文能压到 8 GiB 的结构性原因。来源：<span class="src">Qwen4-35B-A3B 模型卡与 vLLM 技术博客，2026 [一手]</span></figcaption>
+  </figure>
+  <div class="tw">
+    <table>
+      <caption>表 2 · 关键结构参数</caption>
+      <thead>
+        <tr><th>部件</th><th>配置</th><th>工程含义</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>层数与隐藏维</td><td>40 层 / 2048</td><td>隐藏维偏窄，靠专家宽度补容量</td></tr>
+        <tr><td>Gated DeltaNet</td><td>32 V 头 / 16 QK 头，head_dim 128</td><td>每 token 只更新固定状态，无 KV 增长</td></tr>
+        <tr><td>QSA 稀疏注意力</td><td>16 Q 头 / 2 KV 头，head_dim 256</td><td>GQA 极致压头，KV 体积在源头就小</td></tr>
+        <tr><td>QSA 索引器</td><td>4 查询头 / 1 共享键头，按 4 token 分块</td><td>每 query 选 512 块（2048 token）参与计算</td></tr>
+        <tr><td>MoE</td><td>256 路由专家 + 1 共享，top-8，中间维 512</td><td>激活占比约 8.6%，专家"窄而多"</td></tr>
+        <tr><td>门控残差</td><td>4 条残差流，瓶颈秩 256，门控逐流缩放</td><td>每 token 的 embedding 复制 4 份并行演化</td></tr>
+        <tr><td>视觉编码</td><td>ViT，16×16 patch 后 2×2 合并；视频 2fps 采样成对</td><td>图像与视频原生走同一条文本通道</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>这套架构的核心取舍是"用计算路径的复杂度换缓存体积"：把 3/4 的层换成常数状态，再用一个极窄 KV（2 头 × 256 维）的稀疏层负责远距离精确召回。代价是稀疏层必须选得准——索引器一旦漏掉关键块，线性层无法补偿。</p>
+  </div>
+</section>
+
+<section id="s04" data-nav="长上下文的两种注意力">
+  <h2><span class="num">04</span>长上下文的两种注意力</h2>
+  <p class="sub">一个负责"记住大意"，一个负责"精确翻回原文"，分工不能互换。</p>
+  <p>标准 Transformer 的注意力成本随序列长度平方增长，KV 缓存随长度线性增长。要撑到百万 token，必须至少改掉其中一项。Qwen4 的做法是同时改两项，但用两种不同性质的层分别承担。</p>
+  <div class="grid2">
+    <div class="card blue">
+      <h3>Gated DeltaNet：把历史压成状态</h3>
+      <p>它不做 token 与 token 的两两比较，而是维护一个固定大小的循环状态：读到新 token 时，按"先修正旧值、再写入新值"的增量规则更新状态，并用门控控制写入强度与遗忘速度。这是 DeltaNet 这一类线性注意力的一般原理，模型卡未披露具体门控形式。</p>
+      <p>结果是：<strong>无论上下文多长，每层状态大小不变</strong>。40 层里有 30 层是这种，它们完全不产生 KV 缓存。</p>
+    </div>
+    <div class="card purple">
+      <h3>QSA：在原文里精准定位</h3>
+      <p>每 4 个 token 打成一块，用一个只有 4 个查询头、1 个共享键头的小索引器给每块打分（块内键取平均），每个 query 选分数最高的 512 块，再加上当前未完成的那一块。被选中的块展开成单 token 参与注意力，上限 2048 个。</p>
+      <p>结果是：<strong>注意力只算 2048 个位置，但能翻回上下文任意处</strong>。代价是要维护索引器与 KV。</p>
+    </div>
+  </div>
+  <div class="tw">
+    <table>
+      <caption>表 3 · 两种注意力层的对比：省在哪、亏在哪</caption>
+      <thead>
+        <tr><th>维度</th><th>Gated DeltaNet（30 层）</th><th>QSA（10 层）</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>每 token 状态</td><td>固定大小，与长度无关</td><td>按 KV 头存，随长度线性</td></tr>
+        <tr><td>1M 上下文缓存</td><td>≈ 0（常数）</td><td>全模型共 8 GiB（NVFP4）</td></tr>
+        <tr><td>能读什么</td><td>压缩后的历史"摘要"</td><td>任意位置的原始 token</td></tr>
+        <tr><td>擅长</td><td>长程主题、风格、全局约束</td><td>精确引用、数字、代码符号</td></tr>
+        <tr><td>弱点</td><td>细节在压缩中丢失，无法逐字复现</td><td>索引器漏选即彻底读不到</td></tr>
+        <tr><td>计算复杂度</td><td>近似线性</td><td>线性 × 常数预算（2048）</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>这个分工解释了一个实测中容易出现的行为差异：让它"总结这份 80 万字文档的主线"，30 层线性状态足够；让它"找出第 472 页第 3 段那个变量的默认值"，就必须指望索引器把那一段选进 512 块里。因此它的长上下文能力不是均匀的，而是<strong>随"信息是否可被索引器召回"波动</strong>。</p>
+  <div class="callout">
+    <p><strong>工程含义。</strong>做长文档 RAG 或知识库时，不要把"塞进 1M"当成"读懂了 1M"。更稳的做法是把 1M 当作"跨文档上下文"而不是"跳过检索的理由"——把关键片段放在提问附近，或显式引用页码，仍然比指望稀疏召回更可靠。</p>
+  </div>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>混合注意力的本质是"分层记忆"：线性层当工作记忆，稀疏层当查阅索引。它把 1M 上下文的 KV 从 80 GiB 压到 8 GiB，代价是召回精度不再由模型宽度保证，而由索引器质量决定。这是这套架构最值得实测、也最容易被厂商基准掩盖的一处。</p>
+  </div>
+</section>
+
+<section id="s05" data-nav="22B 的外挂：查表与投机">
+  <h2><span class="num">05</span>22B 的外挂：查表与投机</h2>
+  <p class="sub">为什么一个 35B 模型的权重文件有 56.8B 参数，以及为什么这不是虚标。</p>
+  <p>打开缩略图会看到 56.8B，读宣传稿会看到 35B。差出来的 21.8B 是两个不参与主干计算、但真实存在的模块：一个 20.5B 的 N-gram 查表，一个 2B 的多 token 预测头。理解这两块，才能理解这个模型的成本结构。</p>
+  <div class="grid3">
+    <div class="card"><div class="stat"><span class="v">20.5B</span><span class="u">N-gram 查表参数</span></div></div>
+    <div class="card"><div class="stat"><span class="v">2B</span><span class="u">MTP 预测头</span></div></div>
+    <div class="card"><div class="stat"><span class="v">2.25</span><span class="u">MTP 平均接受 token / 步</span></div></div>
+  </div>
+  <h3>用查表换计算：N-gram 嵌入</h3>
+  <p>第 2 层挂了一张 1000 万条目的表，键是哈希后的二元组与三元组，值是可学习的嵌入。每个 token 只读其中 16 行——8 行编解码"最近两个 token"，8 行编解码"最近三个 token"——再经门控投影与一层短卷积并入残差流。模型卡把它列为"逐层嵌入（PLE）"。</p>
+  <p>这个设计的价值在于<strong>扩容知识不增加浮点计算</strong>：表越大，命中率越高，但每 token 的查询次数是常数。它本质上是把一部分"记住事实"的工作从稠密参数里搬到了一张可索引的表上。代价也很明确——查表只能命中训练里见过的词组搭配，对推理链、长程依赖没有帮助。</p>
+  <div class="callout">
+    <p><strong>为什么这张表可以不进显存。</strong>查表是逐行的、无跨行依赖的，每 token 只碰少数几行。vLLM 的做法是把 20.5 GB 的表放在锁页主机内存里，在上一层计算的同时用旁路流预取所需行。这是"单卡跑 1M 上下文"能成立的关键一步：FP8 主干 39.7 GB 留在显存，表 20.5 GB 挪到内存。</p>
+  </div>
+  <h3>用投机换延迟：MTP</h3>
+  <p>额外的一层 MTP 在每个解码步提出 3 个草稿 token，交主模型一次验证。在单张 B300、FP8 检查点、单请求的条件下，vLLM 实测平均每步接受 2.25 个 token——这意味着有效解码吞吐接近"每步出 2.25 token"而非 1 个。</p>
+  <p>但投机解码在这个模型上有一个特殊困难：3B 激活让单步计算只有约 4 ms，草稿的元数据准备、内核启动间隙、采样掩码这些"非模型"开销就变得显眼。vLLM 为此把第 2、3 个草稿步的元数据改成 GPU 上原地更新，从而合并为一次 CUDA 图重放；又把 top-k 20 / top-p 0.95 的验证掩码拆到多个 SM 上并行。这类优化不属于模型，却直接决定吞吐。</p>
+  <div class="tw">
+    <table>
+      <caption>表 4 · 三级稀疏：每一级省掉的东西不一样</caption>
+      <thead>
+        <tr><th>层级</th><th>机制</th><th>省掉什么</th><th>换来的代价</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>专家稀疏</td><td>256 选 8 + 1 共享</td><td>每 token 的计算量（35B → 3B）</td><td>权重全量驻留；专家负载可能不均</td></tr>
+        <tr><td>注意力稀疏</td><td>30 层线性 + 10 层 QSA</td><td>KV 缓存（80 GiB → 8 GiB）</td><td>召回精度依赖索引器</td></tr>
+        <tr><td>知识查表</td><td>20.5B N-gram 表</td><td>扩容知识的计算开销</td><td>只能命中词组级搭配；需额外存储</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>"35B" 与 "56.8B" 不矛盾，但宣传口径选择只报前者，会让容量规划者低估 21.8B 的存储与带宽。真正该记住的是：这 21.8B 可以部分移出显存，而主干 35B 一字节都移不走。</p>
+  </div>
+</section>
+
+<section id="s06" data-nav="显存与长上下文账本">
+  <h2><span class="num">06</span>显存与长上下文账本</h2>
+  <p class="sub">在这套架构上，"上下文一长先撑不住的是 KV"这条经验失效了。</p>
+  <p>把公开数字排到同一根横轴上，会看到一个与常识相反的画面：1M 上下文的 KV 只占 8 GiB，而权重与查表加起来要 40 到 114 GB。<strong>纯量化的收益主要不在长上下文，而在能不能装下权重。</strong></p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 440" role="img" aria-label="横向条形图：权重驻留从 INT3 的 19.4GB 到 BF16 含查表的 113.7GB；百万上下文 KV 缓存从 8GB 到 80GB">
+        <text x="40" y="50" text-anchor="start" font-size="12.5" fill="#4A505A">权重驻留（与上下文长度无关）</text>
+        <text x="248" y="76" text-anchor="end" font-size="12.5" fill="#16181D">BF16 主干，表落内存</text>
+        <rect x="260" y="62" width="383.6" height="20" rx="3" fill="#2F6FB0"/>
+        <text x="651.6" y="76" text-anchor="start" font-size="12" fill="#4A505A">72.7 GB</text>
+        <text x="248" y="108" text-anchor="end" font-size="12.5" fill="#16181D">BF16 主干 + 表驻显存</text>
+        <rect x="260" y="94" width="600" height="20" rx="3" fill="#2F6FB0"/>
+        <text x="868" y="108" text-anchor="start" font-size="12" fill="#4A505A">113.7 GB</text>
+        <text x="248" y="140" text-anchor="end" font-size="12.5" fill="#16181D">FP8 主干，表落内存</text>
+        <rect x="260" y="126" width="209.5" height="20" rx="3" fill="#6D3FB5"/>
+        <text x="477.5" y="140" text-anchor="start" font-size="12" fill="#4A505A">39.7 GB</text>
+        <text x="248" y="172" text-anchor="end" font-size="12.5" fill="#16181D">FP8 主干 + 表驻显存</text>
+        <rect x="260" y="158" width="317.7" height="20" rx="3" fill="#6D3FB5"/>
+        <text x="585.7" y="172" text-anchor="start" font-size="12" fill="#4A505A">60.2 GB</text>
+        <text x="248" y="204" text-anchor="end" font-size="12.5" fill="#16181D">INT4 量化，表落 SSD</text>
+        <rect x="260" y="190" width="130.3" height="20" rx="3" fill="#2E7D32"/>
+        <text x="398.3" y="204" text-anchor="start" font-size="12" fill="#4A505A">20.5–24.7 GB</text>
+        <text x="248" y="236" text-anchor="end" font-size="12.5" fill="#16181D">INT3 量化，表落 SSD</text>
+        <rect x="260" y="222" width="102.4" height="20" rx="3" fill="#2E7D32"/>
+        <text x="370.4" y="236" text-anchor="start" font-size="12" fill="#4A505A">17.2–19.4 GB</text>
+        <text x="40" y="278" text-anchor="start" font-size="12.5" fill="#4A505A">KV 缓存（100 万 token 上下文）</text>
+        <text x="248" y="304" text-anchor="end" font-size="12.5" fill="#16181D">10 层 QSA，NVFP4</text>
+        <rect x="260" y="290" width="42.2" height="20" rx="3" fill="#B45309"/>
+        <text x="310.2" y="304" text-anchor="start" font-size="12" fill="#4A505A">8 GiB</text>
+        <text x="248" y="336" text-anchor="end" font-size="12.5" fill="#16181D">40 层全注意力，BF16</text>
+        <rect x="260" y="322" width="422.2" height="20" rx="3" fill="#B45309"/>
+        <text x="690.2" y="336" text-anchor="start" font-size="12" fill="#4A505A">80 GiB</text>
+        <text x="248" y="368" text-anchor="end" font-size="12.5" fill="#16181D">40 层全注意力，NVFP4</text>
+        <rect x="260" y="354" width="116.1" height="20" rx="3" fill="#B45309"/>
+        <text x="384.1" y="368" text-anchor="start" font-size="12" fill="#4A505A">约 22 GiB</text>
+        <line x1="386.6" y1="56" x2="386.6" y2="220" stroke="#B3261E" stroke-width="1.4" stroke-dasharray="5 4"/>
+        <line x1="386.6" y1="246" x2="386.6" y2="352" stroke="#B3261E" stroke-width="1.4" stroke-dasharray="5 4"/>
+        <line x1="386.6" y1="376" x2="386.6" y2="384" stroke="#B3261E" stroke-width="1.4" stroke-dasharray="5 4"/>
+        <text x="386.6" y="412" text-anchor="middle" font-size="11" fill="#8E1C16">24 GB 消费级单卡</text>
+      </svg>
+    </div>
+    <figcaption><b>图 2 · 权重与 KV 的真实比例。</b>同一根横轴下，1M 上下文的 KV（琥珀）远小于权重驻留（蓝／紫／绿）。最后两行"40 层全注意力"是按同参数结构反推的对照值，非官方数字。来源：<span class="src">vLLM 技术博客与 Unsloth 部署数据，2026 [一手]；全注意力对照值 [建模]</span></figcaption>
+  </figure>
+  <div class="grid2">
+    <div class="card blue">
+      <h3>权重这一栏没有魔法</h3>
+      <p>FP8 主干 39.7 GB 是显存的下限门槛，BF16 主干 72.7 GB。N-gram 表 BF16 时 41 GB、FP8 时 20.5 GB，可以挪到主机内存或 SSD。</p>
+      <p>换句话说：<strong>24 GB 卡能跑，靠的是把主干压到 4-bit 并把表赶出显存</strong>，不是靠"3B 激活"这个说法。</p>
+    </div>
+    <div class="card amber">
+      <h3>KV 这一栏被架构解决了</h3>
+      <p>只有 10 层 QSA 产生 KV，且 KV 头只有 2 个、head_dim 256，并针对 NVFP4 训练。1M token 共 8 GiB，比全注意力 BF16 的 80 GiB 小一个数量级。</p>
+      <p>所以长上下文真正的增量成本，回到"预填充算力"和"激活内存"，而不是缓存容量。</p>
+    </div>
+  </div>
+  <div class="tw">
+    <table>
+      <caption>表 5 · 单张 B300 + FP8 检查点的服务端实测（SPEED-Bench 提示词）</caption>
+      <thead>
+        <tr><th>并发请求</th><th class="num">每请求输出 tok/s</th><th class="num">P50 TPOT</th><th class="num">P50 TTFT</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>1</td><td class="num">141</td><td class="num">1.9 ms</td><td class="num">46 ms</td></tr>
+        <tr><td>4</td><td class="num">36</td><td class="num">2.8 ms</td><td class="num">62 ms</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>单请求空载时 514 tok/s（MTP 全接受、无排队），并发到 4 路时单请求降到 36 tok/s、总吞吐约 144 tok/s。这组数字说明它的甜区在<strong>低并发、强单请求体验</strong>：TTFT 46 ms、TPOT 1.9 ms，是对话式与交互式场景的理想曲线；但如果要做高并发批处理，3B 激活的算力优势会被调度与采样开销吃掉。</p>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>这条架构把"长上下文的缓存成本"变成了非瓶颈，于是选择量化位宽的唯一目的是装下权重。因此 INT4 是 24 GB 设备上的实用档，INT3 是勉强档——它们省下的不是上下文，是能不能开机。</p>
+  </div>
+</section>
+
+<section id="s07" data-nav="能力实测与证据">
+  <h2><span class="num">07</span>能力实测与证据</h2>
+  <p class="sub">12 项核心评测反超 6 项、落后 6 项——这条边界才是选型依据。</p>
+  <p>"35B 超过 125B"这个说法成立，但只在一半的项目上成立。把 12 项里能查到具体数值的 7 项按"相对前代的差值"排开，形状非常清楚：<strong>凡是流程清晰、有明确验收标准的任务它赢；凡是需要长程试错与深度推理的任务它输。</strong></p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 380" role="img" aria-label="双向条形图：相对 Qwen3.8-Flash-Next 的分数差值，医疗推理领先 12.6 分，高难度编码落后 11 分">
+        <text x="24" y="36" text-anchor="start" font-size="11.5" fill="#8E1C16">← 落后前代</text>
+        <text x="936" y="36" text-anchor="end" font-size="11.5" fill="#1B5820">领先前代 →</text>
+        <line x1="480" y1="48" x2="480" y2="330" stroke="#4A505A" stroke-width="1.2"/>
+        <rect x="480" y="56" width="270" height="22" rx="3" fill="#2E7D32"/>
+        <text x="758" y="71" text-anchor="start" font-size="11.5" fill="#4A505A">HealthBench Pro +12.6</text>
+        <rect x="480" y="96" width="77.1" height="22" rx="3" fill="#2E7D32"/>
+        <text x="565.1" y="111" text-anchor="start" font-size="11.5" fill="#4A505A">NL2Repo +3.6</text>
+        <rect x="480" y="136" width="66.4" height="22" rx="3" fill="#2E7D32"/>
+        <text x="554.4" y="151" text-anchor="start" font-size="11.5" fill="#4A505A">DeepSWE v1.1 +3.1</text>
+        <rect x="480" y="176" width="42.9" height="22" rx="3" fill="#2E7D32"/>
+        <text x="530.9" y="191" text-anchor="start" font-size="11.5" fill="#4A505A">AutomationBench-AA +2.0</text>
+        <rect x="415.7" y="216" width="64.3" height="22" rx="3" fill="#B3261E"/>
+        <text x="407.7" y="231" text-anchor="end" font-size="11.5" fill="#4A505A">Terminal Bench 4.1 −3.0</text>
+        <rect x="377.1" y="256" width="102.9" height="22" rx="3" fill="#B3261E"/>
+        <text x="369.1" y="271" text-anchor="end" font-size="11.5" fill="#4A505A">GPQA −4.8</text>
+        <rect x="244.3" y="296" width="235.7" height="22" rx="3" fill="#B3261E"/>
+        <text x="236.3" y="311" text-anchor="end" font-size="11.5" fill="#4A505A">FrontierCode-AA 2.0 −11.0</text>
+        <text x="480" y="356" text-anchor="middle" font-size="11" fill="#4A505A">中线 = 与 Qwen3.8-Flash-Next（125B 总参 / 6B 激活）持平</text>
+      </svg>
+    </div>
+    <figcaption><b>图 3 · 相对 125B 前代的分数差值。</b>流程型任务（仓库级工程、代码生成、工作流自动化、医疗推理）普遍领先；需要长程试错与深度推理的任务（高难度编码、终端操作、研究生级知识）一律落后。来源：<span class="src">Qwen 官方基准 · Artificial Analysis 榜单，2026 [二手汇总]</span></figcaption>
+  </figure>
+  <div class="tw">
+    <table>
+      <caption>表 6 · 关键评测逐项对照</caption>
+      <thead>
+        <tr><th>评测</th><th>考什么</th><th class="num">35B-A3B</th><th class="num">125B 前代</th><th>判读</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>DeepSWE v1.1</td><td>仓库级软件工程</td><td class="num">61.8</td><td class="num">58.7</td><td>小幅领先，可信</td></tr>
+        <tr><td>NL2Repo</td><td>仓库级代码生成</td><td class="num">51.7</td><td class="num">48.1</td><td>小幅领先</td></tr>
+        <tr><td>AutomationBench-AA</td><td>SaaS 工作流自动化</td><td class="num">57.9</td><td class="num">55.9</td><td>流程型任务占优</td></tr>
+        <tr><td>HealthBench Pro</td><td>专业医疗推理</td><td class="num">47.4</td><td class="num">34.8</td><td>领先幅度最大（+12.6）</td></tr>
+        <tr><td>VideoIndex</td><td>视频理解</td><td class="num">52.9</td><td class="num">—</td><td>原生视频输入的直接收益</td></tr>
+        <tr><td>Terminal Bench 4.1</td><td>终端操作</td><td class="num">21.2</td><td class="num">24.2</td><td>落后；但远超前代同档（5.6）</td></tr>
+        <tr><td>FrontierCode-AA 2.0</td><td>高难度编码</td><td class="num">16.1</td><td class="num">27.1</td><td>最大短板，落后 11 分</td></tr>
+        <tr><td>AA-Briefcase v1.1</td><td>专业办公交付物</td><td class="num">1486</td><td class="num">1567</td><td>落后约 5%，量纲不同不并入差值图</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="grid2">
+    <div class="card green">
+      <h3>可信的强项</h3>
+      <p><strong>仓库级工程</strong>（DeepSWE、NL2Repo）与<strong>流程自动化</strong>（AutomationBench）都是"有明确验收标准、反馈快"的任务，适合小模型密集试错。</p>
+      <p><strong>专业领域知识</strong>（HealthBench Pro）领先 12.6 分，N-gram 查表对术语与固定搭配的覆盖可能有贡献，但模型卡未做消融，这是推测。</p>
+    </div>
+    <div class="card red">
+      <h3>可信的短板</h3>
+      <p><strong>高难度编码</strong>是硬伤。FrontierCode-AA 2.0 只有 16.1，不到前代六成。这类任务要求在长上下文里做多轮假设—验证，正是 3B 激活与稀疏召回的弱区。</p>
+      <p><strong>研究生级知识</strong>（GPQA 86.9）落后 4.8 分，与同档稠密 27B 相比也只是接近——说明参数容量仍然是知识密度的天花板。</p>
+    </div>
+  </div>
+  <div class="callout">
+    <p><strong>证据强度提醒。</strong>以上全部为厂商自报或第三方榜单引用，没有独立复现。模型卡引用的架构文献标题（"On the Design of Qwen3.8-Next Architecture"）与 Qwen4 的命名不一致，也未链接公开论文。也就是说：<strong>结构描述可信（vLLM 已按此实现），能力数字需要自己跑。</strong></p>
+  </div>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>把它当"性价比很高的工程助手"是对的；把它当"廉价版旗舰编程模型"会失望。它赢在单位成本的产出，输在需要深度推理时的绝对上限，而且这条界线非常稳定——12 项里刚好对半分。</p>
+  </div>
+</section>
+
+<section id="s08" data-nav="与同类方案对比">
+  <h2><span class="num">08</span>与同类方案对比</h2>
+  <p class="sub">同为"能自己跑"的档位，它靠上下文赢；同为"能力第一"的档位，它靠成本赢。</p>
+  <p>它的竞争者有三类：能塞进自己机器的稠密模型、同层的海外开源 MoE、以及同门更大但只能走 API 的型号。三类里它各赢一项、各输一项。</p>
+  <div class="tw">
+    <table>
+      <caption>表 7 · 五个候选的定位差异</caption>
+      <thead>
+        <tr><th>模型</th><th class="num">总参 / 激活</th><th>上下文</th><th>多模态</th><th>获取方式</th><th>相对它的优劣</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><strong>Qwen4-35B-A3B</strong></td><td class="num">35B / 3B</td><td>104 万</td><td>文 / 图 / 视频</td><td>Apache 2.0 自托管</td><td>—</td></tr>
+        <tr><td>Qwen3.8-27B</td><td class="num">27B / 27B</td><td>—</td><td>—</td><td>开源自托管</td><td>同档 12 项中 10 项落后；GPQA 略高、图表理解持平</td></tr>
+        <tr><td>Inkling2 Mini</td><td class="num">同级 MoE</td><td>—</td><td>—</td><td>开源自托管</td><td>它对 Inkling2 Mini 为 11 胜 1 平</td></tr>
+        <tr><td>Qwen3.8-Flash-Next</td><td class="num">125B / 6B</td><td>—</td><td>—</td><td>上一代，云端为主</td><td>12 项反超 6 项；但高难度编码领先 11 分</td></tr>
+        <tr><td>Qwen4-Max</td><td class="num">2.4T / 71B</td><td>约 100 万</td><td>—</td><td>闭源，仅 API</td><td>能力全面领先，但不可私有化、成本高一个量级</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>真正需要做决定的只有一个分支：<strong>你要不要"本地 + 长上下文 + 多模态"这三件事同时成立</strong>。这三件事的交集在开源里非常小——稠密 27B 没有百万上下文，海外同类 MoE 没有原生视频，旗舰要联网。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 400" role="img" aria-label="决策树：按单卡显存与上下文需求分四条部署路径">
+        <rect x="348" y="44" width="200" height="44" rx="6" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.5"/>
+        <text x="448" y="71" text-anchor="middle" font-size="12.5" fill="#1F5288">单卡显存 ≥ 80 GB？</text>
+        <path d="M448,88 V130 H208 V180" stroke="#E3DFD6" stroke-width="1.5" fill="none"/>
+        <path d="M448,88 V130 H688 V180" stroke="#E3DFD6" stroke-width="1.5" fill="none"/>
+        <text x="330" y="122" text-anchor="middle" font-size="11" fill="#4A505A">是</text>
+        <text x="568" y="122" text-anchor="middle" font-size="11" fill="#4A505A">否</text>
+        <rect x="108" y="180" width="200" height="44" rx="6" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.5"/>
+        <text x="208" y="207" text-anchor="middle" font-size="12.5" fill="#1F5288">需要 &gt;256K 上下文？</text>
+        <rect x="588" y="180" width="200" height="44" rx="6" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.5"/>
+        <text x="688" y="207" text-anchor="middle" font-size="12.5" fill="#1F5288">需要 &gt;64K 上下文？</text>
+        <path d="M208,224 V258 H112 V300" stroke="#E3DFD6" stroke-width="1.5" fill="none"/>
+        <path d="M208,224 V258 H304 V300" stroke="#E3DFD6" stroke-width="1.5" fill="none"/>
+        <text x="152" y="248" text-anchor="middle" font-size="11" fill="#4A505A">是</text>
+        <text x="264" y="248" text-anchor="middle" font-size="11" fill="#4A505A">否</text>
+        <path d="M688,224 V258 H592 V300" stroke="#E3DFD6" stroke-width="1.5" fill="none"/>
+        <path d="M688,224 V258 H784 V300" stroke="#E3DFD6" stroke-width="1.5" fill="none"/>
+        <text x="632" y="248" text-anchor="middle" font-size="11" fill="#4A505A">是</text>
+        <text x="744" y="248" text-anchor="middle" font-size="11" fill="#4A505A">否</text>
+        <rect x="24" y="300" width="176" height="70" rx="6" fill="#FBF1E4" stroke="#B45309" stroke-width="1.5"/>
+        <text x="112" y="332" text-anchor="middle" font-size="12.5" fill="#8F3F06">vLLM / SGLang</text>
+        <text x="112" y="352" text-anchor="middle" font-size="11" fill="#8F3F06">开 QSA + NVFP4 KV</text>
+        <rect x="216" y="300" width="176" height="70" rx="6" fill="#EAF4EA" stroke="#2E7D32" stroke-width="1.5"/>
+        <text x="304" y="332" text-anchor="middle" font-size="12.5" fill="#1B5820">FP8 标准部署</text>
+        <text x="304" y="352" text-anchor="middle" font-size="11" fill="#1B5820">vLLM / TokenSpeed</text>
+        <rect x="504" y="300" width="176" height="70" rx="6" fill="#FBEAE8" stroke="#B3261E" stroke-width="1.5"/>
+        <text x="592" y="332" text-anchor="middle" font-size="12.5" fill="#8E1C16">托管 API 或多卡</text>
+        <text x="592" y="352" text-anchor="middle" font-size="11" fill="#8E1C16">本地单卡装不下</text>
+        <rect x="696" y="300" width="176" height="70" rx="6" fill="#EAF4EA" stroke="#2E7D32" stroke-width="1.5"/>
+        <text x="784" y="332" text-anchor="middle" font-size="12.5" fill="#1B5820">GGUF 低比特</text>
+        <text x="784" y="352" text-anchor="middle" font-size="11" fill="#1B5820">Ollama / llama.cpp</text>
+      </svg>
+    </div>
+    <figcaption><b>图 4 · 部署路径决策树。</b>第一刀切显存，第二刀切上下文需求。决定"能不能用 1M"的不是显存总量，而是引擎是否实现了 QSA 索引器与 NVFP4 KV 缓存。来源：<span class="src">vLLM / SGLang / llama.cpp 部署文档，2026 [一手]</span></figcaption>
+  </figure>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>选它，是因为"本地 + 百万上下文 + 原生多模态"三件事只有它同时满足；不选它，是因为高难度编码与深度推理仍是它的结构性弱项。决策的第一刀永远是显存与引擎能力，不是跑分。</p>
+  </div>
+</section>
+
+<section id="s09" data-nav="局限与失效边界">
+  <h2><span class="num">09</span>局限与失效边界</h2>
+  <p class="sub">七个会让人踩空的地方，按踩中概率从高到低排。</p>
+  <div class="tw">
+    <table>
+      <caption>表 8 · 反模式清单：症状、根因、应对</caption>
+      <thead>
+        <tr><th>症状</th><th>根因</th><th>应对</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>按"3B 激活"买 24 GB 卡，装完 OOM</td><td>激活参数是算力指标，权重必须全量驻留；BF16 主干 72.7 GB</td><td>按"权重 / 量化比"估显存，再单独算 KV</td></tr>
+        <tr><td>下载下来发现比预期大 20 GB</td><td>完整权重约 56.8B，含 20.5B 查表与 2B MTP</td><td>看清仓库里是否含 N-gram 表；可只取主干</td></tr>
+        <tr><td>塞了 80 万字，问细节答不上</td><td>只有 10 层 QSA 参与召回，每 query 只选 512 块（2048 token）</td><td>关键片段前置或显式标注；不要用长上下文替代检索</td></tr>
+        <tr><td>高难度编码明显不如上一代</td><td>FrontierCode-AA 2.0 仅 16.1，对前代 27.1</td><td>难任务路由到更大模型，它只做常规改动</td></tr>
+        <tr><td>并发一上去单请求速度暴跌</td><td>3B 激活下调度与采样开销占比大；4 路并发时 141 → 36 tok/s</td><td>按低并发强交互设计；高吞吐场景改批处理或更大模型</td></tr>
+        <tr><td>多卡专家并行后负载不均、掉速</td><td>256 专家 top-8 路由，专家热度不均</td><td>用引擎的 EP 负载均衡；或先用单卡 TP</td></tr>
+        <tr><td>FP8 版本效果比 BF16 差一截</td><td>模型卡未披露 FP8 量化方法与校准数据</td><td>自己跑 BF16 / FP8 对照，不要假设无损</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>三个结构性的、无法靠调参解决的问题</h3>
+  <div class="grid3">
+    <div class="card red">
+      <h4>知识密度有上限</h4>
+      <p>GPQA 86.9 落后 125B 前代 4.8 分，与稠密 27B 也只是接近。稀疏激活能提效率，不能凭空造出参数容量。</p>
+    </div>
+    <div class="card red">
+      <h4>召回精度不由宽度保证</h4>
+      <p>稀疏层选块是"先打分再取 top-512"，一旦关键块没被选中，线性层无法补偿。长上下文能力的分布是不均匀的。</p>
+    </div>
+    <div class="card red">
+      <h4>文档缺位</h4>
+      <p>没有公开技术报告。模型卡引用的文献标题与命名不一致，架构细节只能以模型卡自述与引擎实现为准。</p>
+    </div>
+  </div>
+  <div class="callout">
+    <p><strong>一个容易被忽略的成本项。</strong>1M 上下文是"能接受"，不是"能承受"。预填充仍需处理 100 万 token 的激活与前向，长输入的首 token 延迟会远超短对话。做容量规划时，把"最长输入"和"并发数"相乘才是真实的显存与算力需求。</p>
+  </div>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>它最大的风险不在模型质量，而在预期错配：宣传语让人以为是"廉价旗舰"，实际是"高效中档"。把任务边界划清之后，它几乎没有坑；指望它替代 125B 以上模型，处处是坑。</p>
+  </div>
+</section>
+
+<section id="s10" data-nav="落地路径">
+  <h2><span class="num">10</span>落地路径</h2>
+  <p class="sub">从 18 GB 统一内存到 192 GB 数据中心卡，同一份权重走五档路。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 400" role="img" aria-label="阶梯图：五档硬件从 18GB 统一内存到 192GB 数据中心卡的可行配置与引擎选择">
+        <text x="24" y="110" text-anchor="start" font-size="15" fill="#16181D">同一份权重，五档硬件的可行配置</text>
+        <text x="112" y="238" text-anchor="middle" font-size="13" fill="#8F3F06">18 GB 统一内存</text>
+        <text x="296" y="212" text-anchor="middle" font-size="13" fill="#1B5820">24 GB 显存</text>
+        <text x="480" y="186" text-anchor="middle" font-size="13" fill="#1B5820">48 GB 显存</text>
+        <text x="664" y="160" text-anchor="middle" font-size="13" fill="#1F5288">80 GB（H100 / A100）</text>
+        <text x="848" y="134" text-anchor="middle" font-size="13" fill="#1F5288">192 GB+（B300）</text>
+        <rect x="24" y="250" width="174.4" height="90" rx="4" fill="#FBF1E4" stroke="#B45309" stroke-width="1.5"/>
+        <text x="111" y="326" text-anchor="middle" font-size="11" fill="#16181D">INT3 GGUF</text>
+        <text x="111" y="309" text-anchor="middle" font-size="11" fill="#16181D">17.2–19.4 GB</text>
+        <text x="111" y="292" text-anchor="middle" font-size="11" fill="#16181D">仅短上下文</text>
+        <rect x="208.4" y="224" width="174.4" height="116" rx="4" fill="#EAF4EA" stroke="#2E7D32" stroke-width="1.5"/>
+        <text x="295" y="326" text-anchor="middle" font-size="11" fill="#16181D">INT4 GGUF</text>
+        <text x="295" y="309" text-anchor="middle" font-size="11" fill="#16181D">20.5–24.7 GB</text>
+        <text x="295" y="292" text-anchor="middle" font-size="11" fill="#16181D">短上下文可用</text>
+        <text x="295" y="275" text-anchor="middle" font-size="11" fill="#16181D">MLX · Ollama</text>
+        <rect x="392.8" y="198" width="174.4" height="142" rx="4" fill="#EAF4EA" stroke="#2E7D32" stroke-width="1.5"/>
+        <text x="480" y="326" text-anchor="middle" font-size="11" fill="#16181D">INT4 + 中等上下文</text>
+        <text x="480" y="309" text-anchor="middle" font-size="11" fill="#16181D">1M KV 仍要 8 GiB</text>
+        <text x="480" y="292" text-anchor="middle" font-size="11" fill="#16181D">长文档可试</text>
+        <text x="480" y="275" text-anchor="middle" font-size="11" fill="#16181D">需支持 QSA 的引擎</text>
+        <rect x="577.2" y="172" width="174.4" height="168" rx="4" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.5"/>
+        <text x="664" y="326" text-anchor="middle" font-size="11" fill="#16181D">FP8 主干 39.7 GB</text>
+        <text x="664" y="309" text-anchor="middle" font-size="11" fill="#16181D">表落主机内存 20.5 GB</text>
+        <text x="664" y="292" text-anchor="middle" font-size="11" fill="#16181D">长上下文可行</text>
+        <text x="664" y="275" text-anchor="middle" font-size="11" fill="#16181D">vLLM · SGLang</text>
+        <rect x="761.6" y="146" width="174.4" height="194" rx="4" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.5"/>
+        <text x="848" y="326" text-anchor="middle" font-size="11" fill="#16181D">BF16 主干 72.7 GB</text>
+        <text x="848" y="309" text-anchor="middle" font-size="11" fill="#16181D">1M KV 仅 8 GiB</text>
+        <text x="848" y="292" text-anchor="middle" font-size="11" fill="#16181D">官方基准配置</text>
+        <text x="848" y="275" text-anchor="middle" font-size="11" fill="#16181D">B300 / MI355X</text>
+        <text x="848" y="258" text-anchor="middle" font-size="11" fill="#16181D">平头哥真武 PPU</text>
+        <text x="24" y="372" text-anchor="start" font-size="11" fill="#4A505A">GGUF 数据来自 Unsloth（表卸载至 SSD 后），FP8 / BF16 数据来自 vLLM；同档硬件实际可用上下文取决于 KV 精度与引擎实现</text>
+      </svg>
+    </div>
+    <figcaption><b>图 5 · 五档硬件的可行配置。</b>阶梯高度表示配置宽裕度，而非性能。18 GB 与 24 GB 两档只能跑短上下文；真正能兑现 1M 的是 80 GB 以上、且引擎实现了 QSA 索引器的组合。来源：<span class="src">Unsloth 与 vLLM 部署数据，2026 [一手]</span></figcaption>
+  </figure>
+  <h3>四条上车路径</h3>
+  <ol class="steps">
+    <li><b>先验证"能不能跑"，再谈长上下文</b>先按 INT4 + 8K 上下文跑通一次对话，确认显存余量与速度。不要一上来就设 <code>--max-model-len 1048576</code>。</li>
+    <li><b>生产环境用 FP8 + 专用引擎</b>vLLM 与 SGLang 都在发布当天适配，官方 Docker 镜像带 Qwen4 内核。关键是打开 QSA 索引器、NVFP4 KV 缓存与 MTP 投机。</li>
+    <li><b>把 N-gram 表赶出显存</b>FP8 检查点的表占 20.5 GB。vLLM 默认放到锁页主机内存并旁路预取；自行部署时不要把它算进显存预算。</li>
+    <li><b>按推理强度分档</b>支持 xhigh / high / low / off 四档，默认 high。批处理任务用 low 或 off 省 token，难题用 xhigh。</li>
+  </ol>
+  <pre><code>docker run --gpus all --ipc=host -p 8000:8000 \
+  -v ~/.cache/huggingface:/root/.cache/huggingface \
+  -e VLLM_USE_RUST_FRONTEND=1 \
+  vllm/vllm-openai:qwen4 Qwen/Qwen4-35B-A3B-FP8 \
+  --trust-remote-code --enable-prefix-caching \
+  --kv-cache-dtype nvfp4 --attention-config.indexer_kv_dtype fp8 \
+  --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4 \
+  --speculative-config '{"method":"mtp","num_speculative_tokens":3}'</code></pre>
+  <p class="src">注意：NVFP4 KV 缓存与 QSA 内核目前主要覆盖 NVIDIA Blackwell / Hopper 与 AMD MI350X / MI355X；Ada 与 RTX Pro 走 FlashInfer 的稀疏分页注意力路径，具体可用性以引擎版本文档为准。</p>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>它的上手成本低（Day-0 覆盖九种框架），但"跑通"和"跑好"是两件事：前者只需一份 GGUF，后者需要 FP8 + 支持 QSA 的引擎 + NVFP4 KV。绝大多数失望来自用第一档的方式期待第五档的效果。</p>
+  </div>
+</section>
+
+<section id="s11" data-nav="结论与判断">
+  <h2><span class="num">11</span>结论与判断</h2>
+  <p class="sub">以下是我的判断，不是社区共识。</p>
+  <p>把这份研究收成三句话，分别给三类人。</p>
+  <div class="grid3">
+    <div class="card amber">
+      <h3>给架构判断者</h3>
+      <p>"总参数"作为能力代理指标已经失效。一个 35B 的模型能在 6 项评测上超过 125B，靠的不是更聪明的训练，而是把成本结构换了一层：专家稀疏省算力，注意力混合省缓存，查表省知识扩容的 FLOPs。</p>
+      <p>新的坐标应该是"单位有效 token 的成本 × 达到的质量"，而不是参数规模。</p>
+    </div>
+    <div class="card blue">
+      <h3>给部署工程师</h3>
+      <p>模型开源不等于能力可用。这套架构的核心收益（1M 上下文只 8 GiB KV、单卡跑满窗口）需要引擎实现 QSA 索引器、NVFP4 KV、N-gram 表卸载三件事才能兑现。</p>
+      <p>选引擎比选量化位宽更影响最终体验。</p>
+    </div>
+    <div class="card teal">
+      <h3>给技术选型者</h3>
+      <p>它是当前开源里少见的"私有化 + 百万上下文 + 原生多模态"三合一。用它做长文档、知识库、端侧与高并发轻服务，性价比很好。</p>
+      <p>但不要拿它当主力编程智能体——高难度编码是硬短板，且不会靠提示词补上。</p>
+    </div>
+  </div>
+  <h3>接下来值得盯的四个信号</h3>
+  <div class="tw">
+    <table>
+      <caption>表 9 · 判断这套路线能否持续的四条观察线</caption>
+      <thead>
+        <tr><th>信号</th><th>为什么重要</th><th>怎么算兑现</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Qwen4 后续尺寸（更大的开放权重）</td><td>若同架构能撑到大尺寸且不退化，说明架构本身而非尺寸补偿在起作用</td><td>出现 100B 级开放权重且 FrontierCode 类指标不塌</td></tr>
+        <tr><td>公开技术报告</td><td>当前只有模型卡自述，缺消融与训练细节</td><td>发布论文，披露索引器召回率与 N-gram 消融</td></tr>
+        <tr><td>高难度编码能力</td><td>这是它相对前代唯一的两位数落后项</td><td>FrontierCode 类评测追到 24 以上</td></tr>
+        <tr><td>专家并行的工程成熟度</td><td>256 专家在多卡 EP 下的负载均衡决定集群成本</td><td>主流引擎提供稳定的 EP 均衡与容错</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="verdict">
+    <h4>一句话结论</h4>
+    <p>Qwen4-35B-A3B 不是"更小的旗舰"，而是一台重新设计了成本结构的机器：它用三级稀疏把百万上下文的门槛从"多卡"降到"单卡"，代价是牺牲了靠参数容量堆出来的那部分深度推理能力。认清这条交换，它就是当前性价比最高的本地长上下文多模态方案；认不清，它就是又一个"跑分很好看、用起来不对味"的模型。</p>
+  </div>
+</section>
+
+<section id="s12" data-nav="参考来源">
+  <h2><span class="num">12</span>参考来源</h2>
+  <p class="sub">按一手与二手分组，一手优先。</p>
+  <h3>一手（发布方 / 引擎方）</h3>
+  <ol class="refs">
+    <li>Qwen 团队。<em>Qwen4-35B-A3B 模型卡与 config</em>。Hugging Face / ModelScope，2026-12-04。<span class="t">架构参数、专家配置、上下文长度、量化与部署入口均以此为准。</span></li>
+    <li>vLLM 团队。<em>Qwen4-35B-A3B 发布，vLLM 实现 Day-0 支持</em>。2026-12-04。<span class="t">FP8 / BF16 权重体积、1M KV 8 GiB、NVFP4 缓存、N-gram 表主机内存卸载、B300 吞吐实测。</span></li>
+    <li>千问官方发布公告。<em>阿里开源 Qwen4-35B-A3B</em>。2026-12-04。<span class="t">Apache 2.0 许可、12 项评测反超 6 项、商用范围。</span></li>
+    <li>Unsloth。<em>Qwen4-35B-A3B 低比特量化与显存说明</em>。2026-12-04。<span class="t">4-bit 20.5–24.7 GB、3-bit 17.2–19.4 GB（表卸载至 SSD）。</span></li>
+  </ol>
+  <h3>二手（媒体整理 / 规格汇编）</h3>
+  <ol class="refs">
+    <li>IT之家。<em>阿里开源 Qwen4-35B-A3B 模型：每次推理仅激活 3B</em>。2026-12-04。</li>
+    <li>超能网。<em>Qwen4-35B-A3B 正式开源，以小博大</em>。2026-12-04。<span class="t">四档推理强度、MTP 与门控残差的中文首轮拆解。</span></li>
+    <li>AlphaSignal。<em>Alibaba's Qwen4-35B-A3B Packs a 1M-Token Window Into One GPU</em>。2026-12-04。<span class="t">层结构、专家路由、稀疏注意力预算的英文规格整理。</span></li>
+    <li>Coincamps。<em>Qwen4-35B-A3B Outperforms Predecessor with Over 100 Billion Parameters</em>。2026-12-04。<span class="t">FrontierCode-AA 2.0 与 Terminal Bench 的落后项数据来源。</span></li>
+    <li>TPS Report。<em>Qwen releases Qwen4-35B-A3B: 35B total, 3B active, 1,048,576-token context</em>。2026-12-04。</li>
+  </ol>
+  <div class="callout">
+    <p><strong>证据强度说明。</strong>本文所有架构参数来自模型卡与 vLLM 实现的交叉核对（两者一致）；所有能力分数为厂商自报或第三方榜单引用，未经独立复现；图 2 中"40 层全注意力"对照值为按同参数结构反推的建模值，非官方数字；图 3 的差值为同榜单内两项相减，不代表跨榜单可比。</p>
+  </div>
+</section>
+
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Qwen4-35B-A3B 研究：三级稀疏如何改写长上下文成本</span>
+    <span class="copy">© 2026 研发中心</span>
+  </div>
+</footer>
+
+</body>
+</html>

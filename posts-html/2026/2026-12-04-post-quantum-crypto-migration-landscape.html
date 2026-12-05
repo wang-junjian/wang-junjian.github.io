@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<!--
+  ════════════════════════════════════════════════════════════════════════════
+  ai-research-doc · 骨架模板（风格唯一来源）
+  ════════════════════════════════════════════════════════════════════════════
+  用法：不要手抄本文件。用 scripts/build_doc.py 从这里读骨架：
+      python3 scripts/build_doc.py out.html --title "..." --kicker "..." \
+              --lead "..." --date 2026-12-04 --sections ch01.html ch02.html
+  或（不想用脚本时）复制本文件，把 main 里那个「章节占位标记」逐段替换为章节内容。
+  ⚠ 骨架正文里那个占位标记必须恰好出现 1 次 —— 注释里也不要再写它，
+    否则字符串替换会命中多次、成品内容静默翻倍（build_doc.py 会断言拦截）。
+
+  三条铁律：
+    1. 只用本文件已定义的 class，不要自造类名。自造类名 = 风格漂移。
+    2. 只用 :root 里已定义的 CSS 变量取色，SVG 里 fill/stroke 显式写 hex
+       （hex 必须来自 references/html-contract.md 的配色表）。
+    3. 零外部依赖：不引 CDN 字体 / 图标库 / 图表库 / 图片外链。
+       字体走系统栈，图表手写 SVG，位图必须 base64 内嵌。
+  ════════════════════════════════════════════════════════════════════════════
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="梳理2026年11—12月后量子密码事件流，拆解九天传导链、威胁分层与格算法集中化，论证真正的截止日是数据保质期而非Q-Day，指出密钥交换已领先而签名与实现安全才是短板，最后给出按保密时长排序、先盘点CBOM再换密钥建立与签名的迁移路径。">
+<meta name="keywords" content="post-quantum-cryptography, crypto-migration, ml-kem, ml-dsa, harvest-now-decrypt-later, crypto-agility">
+<meta name="author" content="军舰">
+<meta name="date" content="2026-12-04">
+<title>后量子密码事件流：九天风暴背后的迁移本质</title>
+<style>
+/* ═══════════════ 1. 设计令牌（唯一取色来源） ═══════════════ */
+:root{
+  /* 纸面与文字三级灰阶 —— 全部 ≥3.0 对比度（纸白底 #FBFAF7） */
+  --paper:#FBFAF7;      /* 页面底色 */
+  --card:#FFFFFF;       /* 卡片底色 */
+  --ink:#16181D;        /* ≈9.9  正文 / 标题 */
+  --ink2:#333941;       /* ≈4.2  导语 / 表头 / 图注强调 */
+  --ink3:#4A505A;       /* ≈3.0  图注 / meta / 来源 / 坐标轴标签 */
+  /* 线条 */
+  --line:#E3DFD6;       /* 常规描边 */
+  --line2:#EFEBE2;      /* 表格斑马纹 / 浅分隔 */
+  /* 语义色：原色只用于色块 / 底纹 / 描边 */
+  --amber:#B45309;  --green:#2E7D32;  --blue:#2F6FB0;
+  --teal:#0F766E;   --purple:#6D3FB5; --red:#B3261E;
+  /* 语义色的「文字版」：凡当文字用一律用 -t，确保小字 ≥3.0 */
+  --amber-t:#8F3F06; --green-t:#1B5820; --blue-t:#1F5288;
+  --teal-t:#0A5750;  --purple-t:#5A3099; --red-t:#8E1C16;
+  /* 语义浅底（airiness 靠浅底纹获得，不靠把字冲淡） */
+  --amberbg:#FBF1E4; --greenbg:#EAF4EA; --bluebg:#E9F1F9;
+  --tealbg:#E6F2F1;  --purplebg:#F0EAF9; --redbg:#FBEAE8;
+  /* 语义浅底的配套描边（= 浅底色压暗一档） */
+  --amberline:#EBD9BF; --greenline:#CFE3CF; --blueline:#CBDCEE;
+  --tealline:#C6DFDC;  --purpleline:#DCCEEF; --redline:#F0CFCB;
+  /* 尺度 */
+  --maxw:1060px; --radius:10px; --gap:24px;
+}
+
+/* ═══════════════ 2. 基础排版 ═══════════════ */
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font:16px/1.75 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",
+       "PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  /* 全局兜底：防止长 token 撑破页面（坑 #12） */
+  overflow-wrap:break-word;
+}
+.wrap{max-width:var(--maxw); margin:0 auto; padding:0 24px}
+h1,h2,h3,h4{line-height:1.35; margin:0 0 .5em; font-weight:650; letter-spacing:-.01em}
+h1{font-size:34px}
+h2{font-size:25px}
+h3{font-size:19px}
+h4{font-size:16px}
+p{margin:0 0 1em}
+a{color:var(--blue-t); text-decoration:none; border-bottom:1px solid var(--line)}
+a:hover{border-bottom-color:var(--blue-t)}
+strong{font-weight:650}
+ul,ol{margin:0 0 1em; padding-left:1.4em}
+li{margin:.3em 0}
+hr{border:0; border-top:1px solid var(--line); margin:32px 0}
+
+/* 行内代码 / 代码块：绝不加 white-space:nowrap（坑 #12） */
+code{
+  font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--line2); padding:1px 5px; border-radius:4px;
+  overflow-wrap:anywhere;
+}
+pre{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:14px 16px; overflow-x:auto; margin:0 0 1em;
+}
+pre code{background:none; padding:0; font-size:13.5px; line-height:1.65}
+
+/* ═══════════════ 3. 页首（hero） ═══════════════ */
+header.hero{padding:64px 0 36px; border-bottom:1px solid var(--line)}
+.kicker{
+  font-size:12.5px; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--amber-t); font-weight:650; margin:0 0 14px;
+}
+header.hero h1{margin:0 0 16px; max-width:22em}
+.lead{font-size:18px; color:var(--ink2); margin:0 0 20px; max-width:44em}
+.meta{font-size:13px; color:var(--ink3); display:flex; flex-wrap:wrap; gap:6px 18px}
+.meta span::before{content:"·"; margin-right:18px; color:var(--line)}
+.meta span:first-child::before{content:none; margin:0}
+
+/* ═══════════════ 4. 粘性目录 ═══════════════ */
+nav{
+  position:sticky; top:0; z-index:20;
+  background:rgba(251,250,247,.92); backdrop-filter:saturate(1.4) blur(8px);
+  border-bottom:1px solid var(--line);
+}
+nav .wrap{display:flex; gap:4px; overflow-x:auto; padding-top:8px; padding-bottom:8px}
+nav a{
+  flex:0 0 auto; font-size:13.5px; color:var(--ink2);
+  padding:5px 10px; border-radius:6px; border:0; white-space:nowrap;
+}
+nav a:hover{background:var(--line2); color:var(--ink)}
+/* 锚点跳转留白：否则标题被粘性导航压住（坑 #15） */
+section{scroll-margin-top:24px}
+
+/* ═══════════════ 5. 章节 ═══════════════ */
+main{padding:8px 0 72px}
+section{padding:60px 0 0}
+section>h2{display:flex; align-items:baseline; gap:12px; margin-bottom:20px}
+section>h2 .num{
+  font-size:13px; font-weight:700; letter-spacing:.06em;
+  color:var(--amber-t); flex:0 0 auto;
+}
+.sub{font-size:14.5px; color:var(--ink3); margin:-10px 0 22px}
+
+/* ═══════════════ 6. 卡片与栅格（子项必须 min-width:0，坑 #10） ═══════════════ */
+.card{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:20px 22px; margin:0 0 var(--gap); min-width:0;
+}
+.card>h3,.card>h4{margin-top:0}
+.card>:last-child{margin-bottom:0}
+.grid2,.grid3{display:grid; gap:var(--gap); margin:0 0 var(--gap)}
+.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid2>*,.grid3>*,.axis>div{min-width:0}
+@media(max-width:860px){ .grid2,.grid3{grid-template-columns:minmax(0,1fr)} }
+
+/* 语义底纹卡片：底色用 *bg，描边用 *line，标题文字用 *-t */
+.card.amber{background:var(--amberbg); border-color:var(--amberline)}
+.card.green{background:var(--greenbg); border-color:var(--greenline)}
+.card.blue{background:var(--bluebg);  border-color:var(--blueline)}
+.card.teal{background:var(--tealbg);  border-color:var(--tealline)}
+.card.purple{background:var(--purplebg); border-color:var(--purpleline)}
+.card.red{background:var(--redbg);   border-color:var(--redline)}
+.card.amber h3,.card.amber h4{color:var(--amber-t)}
+.card.green h3,.card.green h4{color:var(--green-t)}
+.card.blue h3,.card.blue h4{color:var(--blue-t)}
+.card.teal h3,.card.teal h4{color:var(--teal-t)}
+.card.purple h3,.card.purple h4{color:var(--purple-t)}
+.card.red h3,.card.red h4{color:var(--red-t)}
+
+/* 结论框（每章末尾的判断） */
+.verdict{
+  border-left:3px solid var(--amber); background:var(--amberbg);
+  border-radius:0 var(--radius) var(--radius) 0;
+  padding:16px 20px; margin:20px 0 0;
+}
+.verdict h4{color:var(--amber-t); margin:0 0 6px; font-size:15px}
+.verdict p:last-child{margin-bottom:0}
+
+/* 提示框（中性） */
+.callout{
+  border:1px dashed var(--line); border-radius:var(--radius);
+  padding:14px 18px; margin:0 0 var(--gap); color:var(--ink2); font-size:15px;
+}
+.callout>:last-child{margin-bottom:0}
+
+/* ═══════════════ 7. 数据元件 ═══════════════ */
+.stat{display:flex; flex-direction:column; gap:2px; min-width:0}
+.stat .v{font-size:30px; font-weight:700; line-height:1.15; color:var(--ink)}
+.stat .u{font-size:12.5px; color:var(--ink3)}
+.tag,.pill{
+  display:inline-block; font-size:11.5px; font-weight:600; line-height:1;
+  padding:4px 8px; border-radius:999px; margin:0 4px 4px 0;
+  background:var(--line2); color:var(--ink2);
+}
+.tag.amber{background:var(--amberbg); color:var(--amber-t)}
+.tag.green{background:var(--greenbg); color:var(--green-t)}
+.tag.blue{background:var(--bluebg);  color:var(--blue-t)}
+.tag.teal{background:var(--tealbg);  color:var(--teal-t)}
+.tag.purple{background:var(--purplebg); color:var(--purple-t)}
+.tag.red{background:var(--redbg);   color:var(--red-t)}
+
+/* 键值表（紧凑事实列表） */
+.kv{display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:0 0 1em; font-size:15px}
+.kv dt{color:var(--ink3); white-space:nowrap}
+.kv dd{margin:0; min-width:0}
+
+/* 步骤条（上手路径 / 落地顺序） */
+.steps{list-style:none; padding:0; margin:0 0 var(--gap); counter-reset:st}
+.steps>li{
+  position:relative; padding:0 0 18px 38px; margin:0;
+  border-left:1px solid var(--line); counter-increment:st;
+}
+.steps>li:last-child{border-left-color:transparent; padding-bottom:0}
+.steps>li::before{
+  content:counter(st); position:absolute; left:-13px; top:0;
+  width:26px; height:26px; border-radius:50%;
+  background:var(--card); border:1px solid var(--line);
+  color:var(--amber-t); font-size:12.5px; font-weight:700;
+  display:flex; align-items:center; justify-content:center;
+}
+.steps>li>b{display:block; margin-bottom:2px}
+
+/* ═══════════════ 8. 表格 ═══════════════ */
+.tw{overflow-x:auto; margin:0 0 var(--gap)}   /* 表内横向滚动是设计内的 */
+table{width:100%; border-collapse:collapse; font-size:14.5px; background:var(--card)}
+caption{caption-side:top; text-align:left; font-size:13px; color:var(--ink3); padding-bottom:8px}
+th,td{padding:9px 12px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top}
+thead th{
+  font-size:12.5px; letter-spacing:.04em; color:var(--ink2);
+  border-bottom:1.5px solid var(--ink3); white-space:nowrap;
+}
+tbody tr:nth-child(even){background:var(--line2)}
+td.num,th.num{text-align:right; font-variant-numeric:tabular-nums}
+/* 窄屏：表格转块级横向滚动，绝不允许撑破页面（坑 #10 / [C]） */
+@media(max-width:760px){ table{display:block; overflow-x:auto} }
+
+/* ═══════════════ 9. 图表（手写 SVG） ═══════════════ */
+figure{margin:0 0 32px; min-width:0}
+.fig-box{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:16px; overflow-x:auto; min-width:0;
+}
+.fig-box svg{display:block; width:100%; height:auto; min-width:600px}
+figcaption{font-size:13px; color:var(--ink3); margin-top:10px; line-height:1.6}
+figcaption b{color:var(--ink2); font-weight:650}
+/* 位图（仅在无法用 SVG 表达时使用，必须 base64 内嵌） */
+figure img{display:block; max-width:100%; height:auto; border-radius:6px; margin:0 auto}
+
+/* ═══════════════ 10. 来源与页脚 ═══════════════ */
+.src{font-size:13px; color:var(--ink3); margin:6px 0 0}
+.src a{color:var(--ink3); border-bottom-color:var(--line)}
+ol.refs{font-size:13.5px; color:var(--ink2); padding-left:1.6em}
+ol.refs li{margin:.45em 0}
+ol.refs .t{color:var(--ink3)}
+footer{
+  border-top:1px solid var(--line); padding:28px 0 56px;
+  font-size:13px; color:var(--ink3);
+}
+footer .wrap{display:flex; flex-wrap:wrap; gap:8px 24px; justify-content:space-between}
+
+/* ═══════════════ 11. 打印 ═══════════════ */
+@media print{
+  nav{display:none}
+  section{padding-top:28px; break-inside:avoid}
+  figure,.card,.verdict{break-inside:avoid}
+  body{background:#fff}
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="kicker">密码技术研究</p>
+    <h1>后量子密码事件流：九天风暴背后的迁移本质</h1>
+    <p class="lead">AI 没有攻破现行密码，真正被压缩的是从研究发现到产业行动的决策周期。2026 年 11—12 月的传闻、评估与联合声明，把后量子迁移的本质问题推到台前：数据保质期已经长于迁移工期。</p>
+    <div class="meta">
+      <span>2026-12-04</span>
+      <span>研究整理</span>
+      <span>事件流 · 证据分级 · 本质判断</span>
+    </div>
+  </div>
+</header>
+
+<nav>
+  <div class="wrap">
+    <!-- 目录项由 build_doc.py 从各章节的 data-nav 自动生成；手写时按需增删 -->
+    <!--NAV_START-->
+    <a href="#s01">01 核心判断</a>
+    <a href="#s02">02 事件流全景</a>
+    <a href="#s03">03 九天传导链</a>
+    <a href="#s04">04 威胁分层</a>
+    <a href="#s05">05 迁移真相</a>
+    <a href="#s06">06 算法集中化</a>
+    <a href="#s07">07 实现安全</a>
+    <a href="#s08">08 路线分歧</a>
+    <a href="#s09">09 落地路径</a>
+    <a href="#s10">10 结论与来源</a>
+    <!--NAV_END-->
+  </div>
+</nav>
+
+<main>
+<div class="wrap">
+
+<section id="s01" data-nav="核心判断">
+  <h2><span class="num">01</span>核心判断</h2>
+  <p class="sub">先给结论，再看证据：这一轮新闻真正改变了什么。</p>
+  <ol class="steps">
+    <li><b>没有"AI 破解密码"，只有"研究产能与协调速度"同时提速</b>11 月 30 日 Anthropic 的四篇格密码论文是渐近理论结果，CIRG 与英国 NCSC 均判定对现行 ML-KEM / ML-DSA 没有现实威胁；但从闭门通报到政府表态只用了 16 天，Cloudflare 随即将全面迁移目标从 2029 年提前到 2027 年。</li>
+    <li><b>真正的截止日是数据保质期，不是 Q-Day</b>"先收集、后解密"已经成立：今天被截存的密文，可能在十年后被解开。判断标准是"数据需要保密多久 + 迁移需要多久"，而不是量子计算机哪天造出来。</li>
+    <li><b>密钥交换已经跑在前面，签名与认证才是短板</b>Cloudflare 网络中由人发起的流量已有 73% 使用后量子加密；但证书链、PKI、代码签名、固件与 JWT 仍在标准化和试点阶段，IETF 相关标准预计 2027 年前后成熟。</li>
+    <li><b>Shor 与 Grover 不对称：公钥必须换，对称不必换</b>Shor 对 RSA / ECC / DH 是多项式时间破解；Grover 对 AES 只是平方加速，AES-256 仍然够用。把所有"量子威胁"混为一谈，会同时造成过度恐慌与资源错配。</li>
+    <li><b>标准把安全押在结构化格上，备份算法就是买保险</b>ML-KEM 与 ML-DSA 都依赖结构化格假设；NIST 另选编码基 HQC 作为第二 KEM，CIRG 建议跨数学假设混合、选最高安全等级并保持算法可替换。这不是不信任标准，而是承认长期假设的脆弱性。</li>
+    <li><b>算法安全不等于系统安全</b>PQ-Hammer、高阶非画像侧信道与单轨迹攻击表明，格算法在被认为"数学上安全"的同时，实现层仍能泄露完整密钥。落地瓶颈从算法选型转向密码资产可见性与替换速度。</li>
+  </ol>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>这些新闻的共同本质不是"密码被攻破"，而是<strong>密码迁移从技术议题变成了供应链与治理议题</strong>：谁先盘点、谁能替换、谁被卡在旧设备上。</p>
+  </div>
+</section>
+
+<section id="s02" data-nav="事件流全景">
+  <h2><span class="num">02</span>事件流全景</h2>
+  <p class="sub">把两年新闻拆成三条同时推进的轨道，而不是一条时间线。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 340" role="img" aria-label="标准政策、研究攻击、产业部署三条轨道的后量子密码事件流">
+        <text x="170" y="46" text-anchor="middle" font-size="12" font-weight="600" fill="#333941">标准定型</text>
+        <text x="330" y="46" text-anchor="middle" font-size="12" font-weight="600" fill="#333941">威胁重估</text>
+        <text x="490" y="46" text-anchor="middle" font-size="12" font-weight="600" fill="#333941">政策硬化</text>
+        <text x="650" y="46" text-anchor="middle" font-size="12" font-weight="600" fill="#333941">研究冲击</text>
+        <text x="810" y="46" text-anchor="middle" font-size="12" font-weight="600" fill="#333941">产业响应</text>
+        <text x="28" y="104" text-anchor="start" font-size="11" fill="#4A505A">标准与政策</text>
+        <text x="28" y="194" text-anchor="start" font-size="11" fill="#4A505A">研究与攻击</text>
+        <text x="28" y="284" text-anchor="start" font-size="11" fill="#4A505A">产业与部署</text>
+        <rect x="100" y="72" width="140" height="62" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="170" y="97" text-anchor="middle" font-size="11" font-weight="600" fill="#1F5288">FIPS 203/204/205</text>
+        <text x="170" y="117" text-anchor="middle" font-size="11" fill="#4A505A">2024-08 首批标准</text>
+        <rect x="260" y="72" width="140" height="62" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="330" y="97" text-anchor="middle" font-size="11" font-weight="600" fill="#1F5288">HQC 入选</text>
+        <text x="330" y="117" text-anchor="middle" font-size="11" fill="#4A505A">2025-03 第二 KEM</text>
+        <rect x="420" y="72" width="140" height="62" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="490" y="97" text-anchor="middle" font-size="11" font-weight="600" fill="#1F5288">EO 14412</text>
+        <text x="490" y="117" text-anchor="middle" font-size="11" fill="#4A505A">2026-06 硬期限</text>
+        <rect x="580" y="72" width="140" height="62" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="650" y="97" text-anchor="middle" font-size="11" font-weight="600" fill="#1F5288">IR 8547 定稿</text>
+        <text x="650" y="117" text-anchor="middle" font-size="11" fill="#4A505A">2026-10 弃用表</text>
+        <rect x="740" y="72" width="140" height="62" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="810" y="97" text-anchor="middle" font-size="11" font-weight="600" fill="#1F5288">NSA 加速指引</text>
+        <text x="810" y="117" text-anchor="middle" font-size="11" fill="#4A505A">2026-12 新采购</text>
+        <rect x="100" y="162" width="140" height="62" rx="6" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="170" y="187" text-anchor="middle" font-size="11" font-weight="600" fill="#8E1C16">结构化格成主线</text>
+        <text x="170" y="207" text-anchor="middle" font-size="11" fill="#4A505A">效率与假设的取舍</text>
+        <rect x="260" y="162" width="140" height="62" rx="6" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="330" y="187" text-anchor="middle" font-size="11" font-weight="600" fill="#8E1C16">Shor 成本下修</text>
+        <text x="330" y="207" text-anchor="middle" font-size="11" fill="#4A505A">2000 万 → 100 万</text>
+        <rect x="420" y="162" width="140" height="62" rx="6" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="490" y="187" text-anchor="middle" font-size="11" font-weight="600" fill="#8E1C16">实现层攻击</text>
+        <text x="490" y="207" text-anchor="middle" font-size="11" fill="#4A505A">侧信道 / Rowhammer</text>
+        <rect x="580" y="162" width="140" height="62" rx="6" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="650" y="187" text-anchor="middle" font-size="11" font-weight="600" fill="#8E1C16">猫比特蓝图</text>
+        <text x="650" y="207" text-anchor="middle" font-size="11" fill="#4A505A">2.3 万比特估算</text>
+        <rect x="740" y="162" width="140" height="62" rx="6" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="810" y="187" text-anchor="middle" font-size="11" font-weight="600" fill="#8E1C16">AI 发现 + 审查</text>
+        <text x="810" y="207" text-anchor="middle" font-size="11" fill="#4A505A">11-30 四论文</text>
+        <rect x="100" y="252" width="140" height="62" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="170" y="277" text-anchor="middle" font-size="11" font-weight="600" fill="#0A5750">浏览器混合 KEM</text>
+        <text x="170" y="297" text-anchor="middle" font-size="11" fill="#4A505A">早期规模部署</text>
+        <rect x="260" y="252" width="140" height="62" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="330" y="277" text-anchor="middle" font-size="11" font-weight="600" fill="#0A5750">NGCC 全球征集</text>
+        <text x="330" y="297" text-anchor="middle" font-size="11" fill="#4A505A">2025-02 启动</text>
+        <rect x="420" y="252" width="140" height="62" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="490" y="277" text-anchor="middle" font-size="11" font-weight="600" fill="#0A5750">UK / EU 时间表</text>
+        <text x="490" y="297" text-anchor="middle" font-size="11" fill="#4A505A">2031 / 2035</text>
+        <rect x="580" y="252" width="140" height="62" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="650" y="277" text-anchor="middle" font-size="11" font-weight="600" fill="#0A5750">NGCC 84 候选</text>
+        <text x="650" y="297" text-anchor="middle" font-size="11" fill="#4A505A">2026-09 公布</text>
+        <rect x="740" y="252" width="140" height="62" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="810" y="277" text-anchor="middle" font-size="11" font-weight="600" fill="#0A5750">CF 73% → 2027</text>
+        <text x="810" y="297" text-anchor="middle" font-size="11" fill="#4A505A">2026-12-03</text>
+      </svg>
+    </div>
+    <figcaption><b>图 1 · 三轨事件流。</b>五列是阶段而非等比例时间轴，每格标注关键日期。蓝色=标准与政策，红色=研究与攻击，青色=产业与部署。来源：<span class="src">NIST / NSA / IACR / ICCS / NCSC / Cloudflare，2024—2026</span></figcaption>
+  </figure>
+  <div class="tw"><table>
+    <caption>表 1 · 三条轨道各自定义了不同的"进展"</caption>
+    <thead><tr><th>轨道</th><th>推进者</th><th>什么叫进展</th><th>证据强度</th></tr></thead>
+    <tbody>
+      <tr><td>标准与政策</td><td>NIST、白宫、NSA、NCSC、EU、ICCS</td><td>算法定稿、弃用日期、采购准入</td><td>[一手] 官方文件</td></tr>
+      <tr><td>研究与攻击</td><td>密码学家、AI 实验室、量子硬件团队</td><td>假设被削弱、资源估算下降、实现被攻破</td><td>[一手] + [建模]</td></tr>
+      <tr><td>产业与部署</td><td>浏览器、云、CDN、芯片与设备商</td><td>流量占比、协议支持、产品交付日期</td><td>[二手] 媒体转述为主</td></tr>
+    </tbody>
+  </table></div>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>三条轨道并不互相等待：标准在 2024 年就定型，政策在 2026 年才硬化，产业在 2026 年底突然加速。<strong>把它们当成同一条新闻线读，就会误判"威胁突然到来"。</strong></p>
+  </div>
+</section>
+
+<section id="s03" data-nav="九天传导链">
+  <h2><span class="num">03</span>九天传导链</h2>
+  <p class="sub">从一条"AI 破解 RSA"的传闻，到一家公司提前两年改目标，中间发生了什么。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 300" role="img" aria-label="11月25日至12月3日的九天事件传导链">
+        <defs>
+          <marker id="arrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#4A505A"/>
+          </marker>
+        </defs>
+        <rect x="40" y="36" width="240" height="66" rx="6" fill="#F0EAF9" stroke="#6D3FB5"/>
+        <text x="60" y="62" text-anchor="start" font-size="12" font-weight="600" fill="#5A3099">11-25 传闻起点</text>
+        <text x="60" y="84" text-anchor="start" font-size="11" fill="#4A505A">"AI 破解 RSA-2048"</text>
+        <rect x="360" y="36" width="240" height="66" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="380" y="62" text-anchor="start" font-size="12" font-weight="600" fill="#1F5288">11-16 → 11-30 披露</text>
+        <text x="380" y="84" text-anchor="start" font-size="11" fill="#4A505A">闭门通报 → 四篇论文</text>
+        <rect x="680" y="36" width="240" height="66" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="700" y="62" text-anchor="start" font-size="12" font-weight="600" fill="#0A5750">11-30 独立评估</text>
+        <text x="700" y="84" text-anchor="start" font-size="11" fill="#4A505A">CIRG：成本银河级</text>
+        <line x1="282" y1="69" x2="354" y2="69" stroke="#4A505A" marker-end="url(#arrow2)"/>
+        <line x1="602" y1="69" x2="674" y2="69" stroke="#4A505A" marker-end="url(#arrow2)"/>
+        <line x1="800" y1="104" x2="800" y2="156" stroke="#4A505A" marker-end="url(#arrow2)"/>
+        <rect x="680" y="162" width="240" height="66" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="700" y="188" text-anchor="start" font-size="12" font-weight="600" fill="#8F3F06">12-01 机构定调</text>
+        <text x="700" y="210" text-anchor="start" font-size="11" fill="#4A505A">NCSC：威胁不成立</text>
+        <rect x="360" y="162" width="240" height="66" rx="6" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="380" y="188" text-anchor="start" font-size="12" font-weight="600" fill="#8E1C16">12-02 政府与产业</text>
+        <text x="380" y="210" text-anchor="start" font-size="11" fill="#4A505A">NSA 指引 + 8 巨头声明</text>
+        <rect x="40" y="162" width="240" height="66" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="60" y="188" text-anchor="start" font-size="12" font-weight="600" fill="#0A5750">12-03 时间表前移</text>
+        <text x="60" y="210" text-anchor="start" font-size="11" fill="#4A505A">Cloudflare 2029 → 2027</text>
+        <line x1="678" y1="195" x2="606" y2="195" stroke="#4A505A" marker-end="url(#arrow2)"/>
+        <line x1="358" y1="195" x2="286" y2="195" stroke="#4A505A" marker-end="url(#arrow2)"/>
+        <text x="480" y="270" text-anchor="middle" font-size="11" fill="#4A505A">发现 → 审查 → 定调 → 采购与部署决策</text>
+      </svg>
+    </div>
+    <figcaption><b>图 2 · 九天传导链。</b>真正被压缩的是"从论文到决策"的延迟，而不是攻击者的算力。来源：<span class="src">CIRG、NCSC、NSA、Cloudflare 公开声明，2026</span></figcaption>
+  </figure>
+  <div class="tw"><table>
+    <caption>表 2 · 传闻与事实对照</caption>
+    <thead><tr><th>流行说法</th><th>核查结论</th><th>依据</th></tr></thead>
+    <tbody>
+      <tr><td>AI 已破解 RSA-2048</td><td>不成立。传闻源自 11 月 25 日博客与社交平台，无任何公开可复现结果</td><td>CIRG / NCSC 评估 [一手]</td></tr>
+      <tr><td>Anthropic 攻破了后量子标准</td><td>不成立。是渐近意义的结构化格量子算法；在 ML-KEM-512 / ML-DSA-44 参数下所需运算远超 2<sup>1000</sup></td><td>CIRG 初步评估 [一手转述]</td></tr>
+      <tr><td>AI 与量子同时威胁现有密码</td><td>部分成立，但需分层：AI 加速密码分析研究，量子针对公钥算法，两者不是同一条攻击链</td><td>DeepMind / IACR [二手 + 一手]</td></tr>
+      <tr><td>迁移期限被实质性提前</td><td>成立。Cloudflare 将全平台目标由 2029 年提前至 2027 年；NSA 要求 2027 年新采购合规</td><td>公司公告 / NSA [二手 + 一手]</td></tr>
+    </tbody>
+  </table></div>
+  <div class="callout">
+    <p>值得单独记住的一条：CIRG 明确警告，<strong>因为新理论结果而推迟迁移，反而会让机构更久地停留在 RSA 上</strong>——而 RSA 被量子计算机破解所需资源，远低于这套新算法。</p>
+  </div>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>这是一次<strong>协调事件</strong>，不是破解事件。风险没有在九天内变大，但行业的行动窗口在九天内被显著压缩。</p>
+  </div>
+</section>
+
+<section id="s04" data-nav="威胁分层">
+  <h2><span class="num">04</span>威胁分层</h2>
+  <p class="sub">把"量子威胁"拆成三层，才知道该换什么、不该换什么。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 300" role="img" aria-label="量子威胁的三个层次：公钥、对称、实现层">
+        <rect x="40" y="36" width="880" height="64" rx="6" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="60" y="70" font-size="14" font-weight="600" fill="#8E1C16">公钥层 · RSA / ECC / DH</text>
+        <text x="900" y="70" text-anchor="end" font-size="11" fill="#4A505A">Shor：多项式时间 → 必须替换</text>
+        <rect x="40" y="112" width="880" height="64" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="60" y="146" font-size="14" font-weight="600" fill="#1F5288">对称层 · AES / Hash</text>
+        <text x="900" y="146" text-anchor="end" font-size="11" fill="#4A505A">Grover：平方加速 → AES-256 足够</text>
+        <rect x="40" y="188" width="880" height="64" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="60" y="222" font-size="14" font-weight="600" fill="#8F3F06">实现层 · 侧信道 / Rowhammer</text>
+        <text x="900" y="222" text-anchor="end" font-size="11" fill="#4A505A">与量子无关 → 绕过数学安全</text>
+        <text x="480" y="278" text-anchor="middle" font-size="11" fill="#4A505A">三层同时成立，但只有第一层需要更换算法</text>
+      </svg>
+    </div>
+    <figcaption><b>图 3 · 威胁分层。</b>公钥、对称与实现层的风险性质不同，混为一谈会导致资源错配。来源：<span class="src">NIST IR 8547、IACR 论文，2025—2026</span></figcaption>
+  </figure>
+  <div class="tw"><table>
+    <caption>表 3 · 破解 RSA-2048 的资源估算持续下修（均为建模值）</caption>
+    <thead><tr><th>时间</th><th>估算</th><th>关键假设</th><th>性质</th></tr></thead>
+    <tbody>
+      <tr><td>2019</td><td class="num">约 2000 万物理量子比特 / 8 小时</td><td>超导、表面码</td><td>[建模] 行业基准</td></tr>
+      <tr><td>2025-05</td><td class="num">&lt;100 万含噪量子比特 / &lt;1 周</td><td>算法与纠错码压缩</td><td>[建模] 非实验</td></tr>
+      <tr><td>2026-09</td><td class="num">19,397 物理量子比特 / 25.7 天</td><td>捕获离子、Walking Cat 架构；secp256k1，成功率约 63%</td><td>[建模] 非演示</td></tr>
+      <tr><td>2026-10</td><td class="num">约 22,593 猫量子比特 / 3.14 天</td><td>相位翻转噪声 P<sub>Z</sub>=5×10<sup>−4</sup>、无位翻转</td><td>[建模] 端到端编译</td></tr>
+      <tr><td>2026-10</td><td class="num">约 45,000 猫量子比特</td><td>放宽到位翻转时间约 1 小时</td><td>[建模] 敏感性分析</td></tr>
+    </tbody>
+  </table></div>
+  <p class="src">注：不同工作使用不同物理架构、噪声模型与纠错假设，数字<strong>不可直接横向相减</strong>；下降趋势比任何单点数字更可靠。来源：Gidney 等，2019 / 2025；IACR ePrint，2026。</p>
+  <div class="grid2">
+    <div class="card red"><h3>已经成立的威胁</h3><p>"先收集、后解密"：截存密文不需要量子计算机，只需要存储。对保密期超过 10 年的数据，风险从今天开始计算。</p></div>
+    <div class="card amber"><h3>尚未成立的威胁</h3><p>没有任何cryptographically relevant 量子计算机（CRQC）存在。资源估算是理论工程蓝图，不是硬件演示，也推不出具体 Q-Day。</p></div>
+  </div>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>用 Mosca 式判断更实用：<strong>数据保质期 + 迁移工期 &gt; 威胁到来时间</strong>，今天就该迁。绝大多数长期敏感数据已经满足这个不等式，与 CRQC 何时出现无关。</p>
+  </div>
+</section>
+
+<section id="s05" data-nav="迁移真相">
+  <h2><span class="num">05</span>迁移真相</h2>
+  <p class="sub">"已经 73% 后量子"为什么不等于迁移完成。</p>
+  <div class="grid3">
+    <div class="card"><div class="stat"><span class="v">73%</span><span class="u">Cloudflare 人发起流量已用后量子加密（2026-12-01）</span></div></div>
+    <div class="card"><div class="stat"><span class="v">2030/31</span><span class="u">美国高价值资产密钥建立 / 签名迁移截止</span></div></div>
+    <div class="card"><div class="stat"><span class="v">2035</span><span class="u">NIST 禁用量子脆弱公钥算法；英国与欧盟完成目标</span></div></div>
+  </div>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 240" role="img" aria-label="后量子迁移的三道门：密钥建立、身份认证、存量与长期数据">
+        <defs>
+          <marker id="arrow4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#4A505A"/>
+          </marker>
+        </defs>
+        <rect x="40" y="60" width="260" height="94" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="60" y="90" font-size="14" font-weight="600" fill="#1F5288">第一道：密钥建立</text>
+        <text x="60" y="114" font-size="11" fill="#4A505A">混合 ML-KEM 已规模化</text>
+        <text x="60" y="134" font-size="11" fill="#4A505A">CF 人发起流量 73%</text>
+        <rect x="350" y="60" width="260" height="94" rx="6" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="370" y="90" font-size="14" font-weight="600" fill="#8E1C16">第二道：身份认证</text>
+        <text x="370" y="114" font-size="11" fill="#4A505A">证书链、PKI、JWT、代码签名</text>
+        <text x="370" y="134" font-size="11" fill="#4A505A">IETF 标准预计 2027</text>
+        <rect x="660" y="60" width="260" height="94" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="680" y="90" font-size="14" font-weight="600" fill="#8F3F06">第三道：存量与长期数据</text>
+        <text x="680" y="114" font-size="11" fill="#4A505A">固件、HSM、归档密文</text>
+        <text x="680" y="134" font-size="11" fill="#4A505A">2030 / 2035 才到期</text>
+        <line x1="302" y1="107" x2="344" y2="107" stroke="#4A505A" marker-end="url(#arrow4)"/>
+        <line x1="612" y1="107" x2="654" y2="107" stroke="#4A505A" marker-end="url(#arrow4)"/>
+        <text x="480" y="196" text-anchor="middle" font-size="11" fill="#4A505A">越靠右，依赖方越多、升级周期越长、单点改造越无效</text>
+      </svg>
+    </div>
+    <figcaption><b>图 4 · 迁移的三道门。</b>73% 只覆盖第一道门中的一类流量口径，不代表证书与存量设备完成迁移。来源：<span class="src">Cloudflare、NCSC、NIST IR 8547，2026</span></figcaption>
+  </figure>
+  <div class="tw"><table>
+    <caption>表 4 · 进度口径差异</caption>
+    <thead><tr><th>口径</th><th>读数</th><th>不能推出什么</th></tr></thead>
+    <tbody>
+      <tr><td>Cloudflare 人发起流量</td><td>73% 使用后量子加密</td><td>不能推出 API、自动化流量或全互联网比例</td></tr>
+      <tr><td>Cloudflare 全平台目标</td><td>2029 → 2027</td><td>不能推出客户自有基础设施同步完成</td></tr>
+      <tr><td>美国联邦高价值资产</td><td>密钥建立 2030-12-31、签名 2031-12-31</td><td>不直接约束民营企业与国家安全系统</td></tr>
+      <tr><td>NIST 通用弃用表</td><td>2030 后弃用、2035 后禁用</td><td>"弃用"仍可带风险使用；不等于当天失效</td></tr>
+    </tbody>
+  </table></div>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>迁移进度要用<strong>分层的完成度</strong>衡量，而不是一个总百分比。最容易造成虚假安全感的是：把边缘网络的密钥交换覆盖率，当成组织整体的密码迁移率。</p>
+  </div>
+</section>
+
+<section id="s06" data-nav="算法集中化">
+  <h2><span class="num">06</span>算法集中化</h2>
+  <p class="sub">标准是稳定的，但假设集中在同一类数学问题上。</p>
+  <div class="tw"><table>
+    <caption>表 5 · 后量子算法版图与状态</caption>
+    <thead><tr><th>算法</th><th>标准 / 状态</th><th>数学基础</th><th>定位与代价</th></tr></thead>
+    <tbody>
+      <tr><td>ML-KEM</td><td>FIPS 203，2024-08 定稿</td><td>结构化格（模块 LWE）</td><td>主力 KEM；IR 8547 推荐默认参数 ML-KEM-768</td></tr>
+      <tr><td>ML-DSA</td><td>FIPS 204，2024-08 定稿</td><td>结构化格</td><td>通用签名；尺寸与性能平衡</td></tr>
+      <tr><td>SLH-DSA</td><td>FIPS 205，2024-08 定稿</td><td>哈希、无状态</td><td>保守兜底；签名显著更长</td></tr>
+      <tr><td>HQC</td><td>2025-03 选定，标准化进行中</td><td>编码（QC-MDPC）</td><td>第二 KEM；公钥与密文大于格方案</td></tr>
+      <tr><td>FN-DSA</td><td>FIPS 206 草案</td><td>格（FALCON）</td><td>签名紧凑、验证快；实现复杂</td></tr>
+      <tr><td>NGCC 第一轮</td><td>2026-09 公布候选</td><td>多路线并行</td><td>84 个公钥候选：34 签名 / 41 KEM / 9 密钥交换；预计 2027-06 完成首轮评估</td></tr>
+    </tbody>
+  </table></div>
+  <p class="src">来源：NIST IR 8545、FIPS 203/204/205、ICCS 通知，2024—2026。NGCC 正式行业标准尚未发布，生产选型不可引用候选名单作为依据。</p>
+  <div class="grid2">
+    <div class="card blue"><h3>为什么需要第二套数学假设</h3><p>ML-KEM 与 ML-DSA 共用结构化格。Anthropic 的结果正是削弱了"结构化"部分的长期信心——虽然对现实参数无效，但它说明单一假设集中的系统性风险是真实的。</p></div>
+    <div class="card green"><h3>为什么不等更完美的算法</h3><p>历史经验是从标准化到全面集成需要 10—20 年。等"更好算法"定型再启动，等于把风险窗口再延长一个迁移周期。</p></div>
+  </div>
+  <div class="callout">
+    <p>CIRG 给出的三条工程建议可以直接抄进选型文档：<strong>应用允许时选最高安全等级；采用不同数学基础的混合方案；把系统设计成能快速替换单一算法。</strong>NCSC 的表述一致：密码敏捷性是迁移的核心组成部分。</p>
+  </div>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>标准化竞争已经从"挑出最快的算法"转向"避免把所有信任压在一个假设上"。<strong>混合不是为了更快，是为了不让单点失败变成全局失败。</strong></p>
+  </div>
+</section>
+
+<section id="s07" data-nav="实现安全">
+  <h2><span class="num">07</span>实现安全</h2>
+  <p class="sub">数学上抗量子，不等于设备里的密钥拿不出来。</p>
+  <div class="tw"><table>
+    <caption>表 6 · 已公开的后量子实现层攻击</caption>
+    <thead><tr><th>工作</th><th>攻击面</th><th>目标与结果</th><th>约束</th></tr></thead>
+    <tbody>
+      <tr><td>PQ-Hammer，IEEE S&amp;P 2025</td><td>Rowhammer + 性能降级 + 内存整理</td><td>Kyber / BIKE / Dilithium 完整密钥恢复</td><td>需目标机器上的内存故障原语；无需超算</td></tr>
+      <tr><td>Tosun 等，IACR CIC 2025</td><td>非画像高阶侧信道</td><td>三阶掩蔽 Dilithium 2400 条轨迹、Kyber 14500 条；二阶分别 700 / 2200 条</td><td>Arm Cortex-M4 真实设备；攻击者无需设备克隆</td></tr>
+      <tr><td>Peng，剑桥博士论文 2025</td><td>二项采样器单轨迹模板攻击</td><td>从单条功耗轨迹恢复完整 Kyber 密钥</td><td>基于 pqm4 实现；跨设备需自适应模板</td></tr>
+    </tbody>
+  </table></div>
+  <p class="src">来源：IEEE S&amp;P 2025、IACR Communications in Cryptology 2(3)、University of Cambridge Apollo，2025。以上均为学术演示，不等同于大规模在野利用。</p>
+  <div class="callout">
+    <p>这类结果解释了为什么 NIST 与 NSA 都强调"<strong>密码迁移是全栈工程</strong>"：协议、密码库、HSM / TPM、PKI、固件签名和应用必须一起动。只换 TLS 套件，不会自动保护设备里的长期密钥。</p>
+  </div>
+  <ol class="steps">
+    <li><b>先做密码资产清单（CBOM）</b>覆盖 TLS、IPsec、SSH、PKI、证书、代码签名、Wi-Fi 与身份凭证，逐项记录算法与密钥长度；EO 14412 要求在 270 天内给出最小要素指南。</li>
+    <li><b>验证实现而不是只验证算法</b>检查常时间特性、掩码阶数、解密失败处理与随机源；对已部署模块做侧信道回归测试。</li>
+    <li><b>优先处理不可升级资产</b>固件签名、硬件信任根与只读设备的生命周期常长达十年以上；NSA 建议先隔离、再制定缓解与监控方案。</li>
+    <li><b>把供应商纳入同一时间表</b>要求厂商提供 PQC 路线图与算法可替换承诺；Cloudflare 的 2027 计划已把关键供应商纳入要求。</li>
+  </ol>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>未来几年真正决定安全水位的，不是"选了哪个标准算法"，而是<strong>能否证明实现没有被旁路攻破、能否在出问题时两周内换掉它</strong>。</p>
+  </div>
+</section>
+
+<section id="s08" data-nav="路线分歧">
+  <h2><span class="num">08</span>路线分歧</h2>
+  <p class="sub">PQC 与 QKD 不是信仰之争，而是认证与部署成本的差异。</p>
+  <div class="grid2">
+    <div class="card blue"><h3>NSA / NCSC：以 PQC 为主</h3><p>NSA 截至 2026 年 6 月仍不推荐在国家安全系统使用 QKD / QC；NCSC 明确不支持政府与军事用途的 QKD，并建议其他部门不要把 QKD 当作密钥保障的唯一依据。</p></div>
+    <div class="card teal"><h3>中国：QKD + PQC 双线并行</h3><p>ICCS 组织 NGCC 全球征集推进算法标准化；产业界同时强调 QKD 的工程优势，主张在政务、金融与关键基础设施中探索"QKD + PQC"组合。[二手 / 产业观点]</p></div>
+  </div>
+  <div class="tw"><table>
+    <caption>表 7 · 两条路线的实际差异</caption>
+    <thead><tr><th>维度</th><th>PQC</th><th>QKD</th></tr></thead>
+    <tbody>
+      <tr><td>安全来源</td><td>数学难题的难解性</td><td>量子物理测量可检测窃听</td></tr>
+      <tr><td>认证能力</td><td>可提供签名与身份认证</td><td>不提供源认证，仍需 PQC 或预置密钥</td></tr>
+      <tr><td>部署形态</td><td>软件、协议与芯片升级，可批量推送</td><td>专用光纤或自由空间设备，难补丁升级</td></tr>
+      <tr><td>主要风险</td><td>数学假设被削弱、实现侧信道</td><td>可信中继、实现漏洞、拒绝服务</td></tr>
+      <tr><td>监管态度</td><td>NIST / NSA / NCSC 共同推荐</td><td>美英政府机构明确限制，中国产业界积极推进</td></tr>
+    </tbody>
+  </table></div>
+  <p class="src">来源：NSA QKD/QC 立场页、NCSC《Quantum networking technologies》，2025—2026；中国产业观点见财联社报道，2026-12。</p>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>由于 QKD 自身无法完成身份认证，任何严肃方案最终都绕不开 PQC 或预共享密钥。<strong>分歧的真实焦点是"要不要为物理层安全额外付一整套专用基础设施的钱"</strong>，而不是哪条路线更安全。</p>
+  </div>
+</section>
+
+<section id="s09" data-nav="落地路径">
+  <h2><span class="num">09</span>落地路径</h2>
+  <p class="sub">按数据保质期排序，而不是按算法名称排序。</p>
+  <ol class="steps">
+    <li><b>盘点：先知道密码在哪里</b>建立 CBOM，覆盖证书、密钥、协议、库、HSM / TPM 与固件签名；标记每项算法、密钥长度、责任团队与数据保密期限。</li>
+    <li><b>排序：用保密时长划优先级</b>需要保密到 2030 年代的数据先动；短期公开数据可以排在后面。不要把资源平均分配到所有系统。</li>
+    <li><b>先换密钥建立</b>升级到 TLS 1.3，启用混合 ML-KEM（可按 RFC 10024 配置），验证性能与兼容性；这一步最能直接对冲"先收集、后解密"。</li>
+    <li><b>再啃签名与证书</b>规划 PQ CA 与信任根，试点代码签名、固件签名、JWT 与 Merkle Tree Certificates；这部分依赖生态协同，周期最长。</li>
+    <li><b>保留替换能力</b>把算法选择做成配置而非硬编码，预置跨数学假设的备选路径；对无法升级的设备隔离、监控并写缓解计划。</li>
+  </ol>
+  <div class="tw"><table>
+    <caption>表 8 · 按数据寿命的动作矩阵</caption>
+    <thead><tr><th>数据保密期</th><th>当前动作</th><th>优先级</th></tr></thead>
+    <tbody>
+      <tr><td>少于 3 年</td><td>纳入常规升级周期，随供应商版本迁移</td><td><span class="tag green">低</span></td></tr>
+      <tr><td>3—10 年</td><td>完成盘点与密钥建立迁移，签名纳入年度计划</td><td><span class="tag amber">中</span></td></tr>
+      <tr><td>超过 10 年 / 受监管</td><td>立即部署混合密钥交换，制定签名与归档密文重加密方案</td><td><span class="tag red">高</span></td></tr>
+    </tbody>
+  </table></div>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>最有效的第一步不是选算法，而是<strong>把"看不见的密码"变成一张可排序的清单</strong>。清单完成后，优先级会自己浮现出来。</p>
+  </div>
+</section>
+
+<section id="s10" data-nav="结论与来源">
+  <h2><span class="num">10</span>结论与来源</h2>
+  <p class="sub">明确区分"已验证的事实"与"我的判断"。</p>
+  <div class="verdict">
+    <h4>最终判断</h4>
+    <p>这一轮密码学新闻的本质，不是量子计算或 AI 突然跨过临界点，而是<strong>密码系统的"假设脆弱性"与"迁移惯性"第一次被放在同一张时间表上讨论</strong>。算法只是入场券；能不能在假设变化时快速替换、能不能在设备生命周期里保持可见，才是决定成败的能力。</p>
+  </div>
+  <div class="grid2">
+    <div class="card green"><h3>站得住的说法</h3><p>RSA / ECC 必须替换；HNDL 风险已经成立；密钥交换领先于签名；实现层攻击真实存在；密码敏捷性是共同建议。</p></div>
+    <div class="card red"><h3>应当保留的怀疑</h3><p>资源估算不等于机器出现；AI 加速研究不等于 AI 能攻破现行系统；73% 流量不等于整体迁移完成；企业抢跑也可能含竞争动机。</p></div>
+  </div>
+  <h3>一手来源</h3>
+  <ol class="refs">
+    <li>白宫，<span class="t">Executive Order 14412: Securing the Nation Against Advanced Cryptographic Attacks</span>，2026-06-22。<a href="https://www.whitehouse.gov/wp-content/uploads/2026/06/eo-14412.pdf">原文 PDF</a></li>
+    <li>Federal Register，<span class="t">EO 14412 / 14413</span>，2026-06-25。<a href="https://www.govinfo.gov/content/pkg/FR-2026-06-25/html/2026-12909.htm">原文</a></li>
+    <li>NIST，<span class="t">Transition to Post-Quantum Cryptography Standards (IR 8547)</span>，2026-10-27。<a href="https://www.nist.gov/news-events/news/search"> publications 索引</a></li>
+    <li>NIST，<span class="t">Status Report on the Fourth Round of the NIST PQC Standardization Process (IR 8545)</span>，2025。<a href="https://nvlpubs.nist.gov/nistpubs/ir/2025/NIST.IR.8545.pdf">原文 PDF</a></li>
+    <li>NIST，<span class="t">PQC: The Road Ahead</span>（HQC 选择理由、FIPS 206 状态），2025。<a href="https://csrc.nist.gov/csrc/media/Presentations/2025/nist-pqc-the-road-ahead/images-media/rwcpqc-march2025-moody.pdf">幻灯片</a></li>
+    <li>IACR，<span class="t">Shor's algorithm compiled on cat qubits: 22 593 qubits for RSA-2048 in 3.14 days</span>，2026-10-28。<a href="https://iacr.org/news/item/30317">摘要</a></li>
+    <li>IACR ePrint，<span class="t">Computing 256-bit ECDLP in 26 days on a fault-tolerant trapped-ion quantum computer with 20,000 qubits</span>，2026-09-10。<a href="https://iacr.org/news/index.php?next=29530">新闻索引</a></li>
+    <li>NCSC，<span class="t">Statement on recent post-quantum cryptography research</span>，2026-12-01。<a href="https://ncsc.gov.uk/news/ncsc-statement-on-recent-post-quantum-cryptography-research">原文</a></li>
+    <li>NCSC，<span class="t">Timelines for migration to post-quantum cryptography</span>。<a href="https://ncsc.gov.uk/guidance/pqc-migration-timelines">原文</a></li>
+    <li>NCSC，<span class="t">Quantum networking technologies</span>（QKD 立场）。<a href="https://ncsc.gov.uk/whitepaper/quantum-security-technologies">原文</a></li>
+    <li>NSA，<span class="t">Post-Quantum Cryptography Resource Hub</span>（EO 14412、2027 采购要求）。<a href="https://nsa.gov/Cybersecurity/Post-Quantum-Cryptography-Resource-Hub">原文</a></li>
+    <li>NSA，<span class="t">Quantum Key Distribution (QKD) and Quantum Cryptography (QC)</span>。<a href="https://nsa.gov/Cybersecurity/Quantum-Key-Distribution-QKD-and-Quantum-Cryptography-QC">原文</a></li>
+    <li>商用密码标准研究院（ICCS），<span class="t">新一代商用密码算法公钥密码第一轮候选算法名单</span>，2026-09-20。<a href="https://www.niccs.org.cn/symmbzyjy/tzgg/pc/content/2100859557292625920/content_2100859557292625920.html">原文</a></li>
+    <li>IEEE S&amp;P 2025，<span class="t">PQ-Hammer: End-to-End Key Recovery Attacks on PQC Using Rowhammer</span>。<a href="https://dtic.dimensions.ai/details/publication/pub.1189859220">索引</a></li>
+    <li>IACR Communications in Cryptology 2(3)，<span class="t">Non-profiled higher-order side-channel attacks against lattice-based PQC</span>，2025。<a href="https://research.sabanciuniv.edu/id/eprint/53893">原文</a></li>
+  </ol>
+  <h3>二手与转述来源</h3>
+  <ol class="refs">
+    <li>Anthropic 四篇格密码论文与 CIRG 评估的内容摘要，2026-11-30。<a href="https://agipulse.org/e/1144">AGI Pulse 整理</a></li>
+    <li>CIRG 初步评估的英文转述，2026-11-30。<a href="https://www.aiinsiders.net/article/crypto-reviewers-say-anthropics-quantum-attack-is-far-from">AI Insiders</a></li>
+    <li>Google DeepMind 针对遗留 RSA-1024 的 AI 辅助密码分析结果，2026-11-06。<a href="https://agipulse.org/e/1093?lang=zh">AGI Pulse 整理</a></li>
+    <li>八家科技公司联合支持 NIST PQC 迁移的声明，2026-12-02。<a href="https://www.cnstock.com/commonDetail/837854">上海证券报</a></li>
+    <li>Cloudflare 将全面后量子目标提前至 2027 年及其四阶段路线图，2026-12-03。<a href="https://news.qq.com/rain/a/20261204A04TT800">腾讯新闻</a></li>
+    <li>IOSCO《量子计算对金融市场的影响》终版报告摘要，2026-11。<a href="http://www.qtict.com/frontier/detail?id=700">国科量子</a></li>
+  </ol>
+  <p class="src">文档生成于 2026-12-04。所有建模值与实测值已分别标注；涉及后续标准的日期均为当时公开计划，可能调整。</p>
+</section>
+
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>后量子密码事件流：九天风暴背后的迁移本质</span>
+    <span>2026-12-04 · 单文件 HTML · 零外部依赖</span>
+  </div>
+</footer>
+
+</body>
+</html>

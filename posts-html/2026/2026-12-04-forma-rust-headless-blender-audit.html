@@ -1,0 +1,796 @@
+<!DOCTYPE html>
+<html data-page-node-id="cJ93W3uejMegrvMC9XUrpg" lang="zh-CN"><head data-page-node-id="TThWZxXzzGbHkxfWQXF737">
+<meta data-page-node-id="EmvPxBzwKimGcA9NaN1UX0" charset="utf-8">
+<meta data-page-node-id="CO6hMVo8ZPRUUICb7bwwY4" name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Forma 用 1.7 MB Rust 内核替换 bpy 脚本循环：语义选择器、事务回滚与约百 token 的反馈让智能体自检建模；本文并置四条 Rust×Blender 路线与全部反证据，指出拓扑严格并不等于语义正确。">
+<meta name="keywords" content="forma, rust, blender, headless-modeling, ai-agent, 3d-cad">
+<meta name="author" content="军舰">
+<meta name="date" content="2026-12-04">
+<title data-page-node-id="Ju1WHW26ZMLW3kQCq4jTUF" data-pnid-children="yTV3ykDEQGbZUKndAeQP4z">Forma：Rust 重写无头 Blender 的实证盘点</title>
+<style data-page-node-id="XTBZ4GW2ILsnhrNuLiE9H6" data-pnid-children="F3d7rndDEAHxVJkMTuY4ZH">
+/* ═══════════════ 1. 设计令牌（唯一取色来源） ═══════════════ */
+:root{
+  /* 纸面与文字三级灰阶 —— 全部 ≥3.0 对比度（纸白底 #FBFAF7） */
+  --paper:#FBFAF7;      /* 页面底色 */
+  --card:#FFFFFF;       /* 卡片底色 */
+  --ink:#16181D;        /* ≈9.9  正文 / 标题 */
+  --ink2:#333941;       /* ≈4.2  导语 / 表头 / 图注强调 */
+  --ink3:#4A505A;       /* ≈3.0  图注 / meta / 来源 / 坐标轴标签 */
+  /* 线条 */
+  --line:#E3DFD6;       /* 常规描边 */
+  --line2:#EFEBE2;      /* 表格斑马纹 / 浅分隔 */
+  /* 语义色：原色只用于色块 / 底纹 / 描边 */
+  --amber:#B45309;  --green:#2E7D32;  --blue:#2F6FB0;
+  --teal:#0F766E;   --purple:#6D3FB5; --red:#B3261E;
+  /* 语义色的「文字版」：凡当文字用一律用 -t，确保小字 ≥3.0 */
+  --amber-t:#8F3F06; --green-t:#1B5820; --blue-t:#1F5288;
+  --teal-t:#0A5750;  --purple-t:#5A3099; --red-t:#8E1C16;
+  /* 语义浅底（airiness 靠浅底纹获得，不靠把字冲淡） */
+  --amberbg:#FBF1E4; --greenbg:#EAF4EA; --bluebg:#E9F1F9;
+  --tealbg:#E6F2F1;  --purplebg:#F0EAF9; --redbg:#FBEAE8;
+  /* 语义浅底的配套描边（= 浅底色压暗一档） */
+  --amberline:#EBD9BF; --greenline:#CFE3CF; --blueline:#CBDCEE;
+  --tealline:#C6DFDC;  --purpleline:#DCCEEF; --redline:#F0CFCB;
+  /* 尺度 */
+  --maxw:1060px; --radius:10px; --gap:24px;
+}
+
+/* ═══════════════ 2. 基础排版 ═══════════════ */
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font:16px/1.75 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",
+       "PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  /* 全局兜底：防止长 token 撑破页面（坑 #12） */
+  overflow-wrap:break-word;
+}
+.wrap{max-width:var(--maxw); margin:0 auto; padding:0 24px}
+h1,h2,h3,h4{line-height:1.35; margin:0 0 .5em; font-weight:650; letter-spacing:-.01em}
+h1{font-size:34px}
+h2{font-size:25px}
+h3{font-size:19px}
+h4{font-size:16px}
+p{margin:0 0 1em}
+a{color:var(--blue-t); text-decoration:none; border-bottom:1px solid var(--line)}
+a:hover{border-bottom-color:var(--blue-t)}
+strong{font-weight:650}
+ul,ol{margin:0 0 1em; padding-left:1.4em}
+li{margin:.3em 0}
+hr{border:0; border-top:1px solid var(--line); margin:32px 0}
+
+/* 行内代码 / 代码块：绝不加 white-space:nowrap（坑 #12） */
+code{
+  font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--line2); padding:1px 5px; border-radius:4px;
+  overflow-wrap:anywhere;
+}
+pre{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:14px 16px; overflow-x:auto; margin:0 0 1em;
+}
+pre code{background:none; padding:0; font-size:13.5px; line-height:1.65}
+
+/* ═══════════════ 3. 页首（hero） ═══════════════ */
+header.hero{padding:64px 0 36px; border-bottom:1px solid var(--line)}
+.kicker{
+  font-size:12.5px; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--amber-t); font-weight:650; margin:0 0 14px;
+}
+header.hero h1{margin:0 0 16px; max-width:22em}
+.lead{font-size:18px; color:var(--ink2); margin:0 0 20px; max-width:44em}
+.meta{font-size:13px; color:var(--ink3); display:flex; flex-wrap:wrap; gap:6px 18px}
+.meta span::before{content:"·"; margin-right:18px; color:var(--line)}
+.meta span:first-child::before{content:none; margin:0}
+
+/* ═══════════════ 4. 粘性目录 ═══════════════ */
+nav{
+  position:sticky; top:0; z-index:20;
+  background:rgba(251,250,247,.92); backdrop-filter:saturate(1.4) blur(8px);
+  border-bottom:1px solid var(--line);
+}
+nav .wrap{display:flex; gap:4px; overflow-x:auto; padding-top:8px; padding-bottom:8px}
+nav a{
+  flex:0 0 auto; font-size:13.5px; color:var(--ink2);
+  padding:5px 10px; border-radius:6px; border:0; white-space:nowrap;
+}
+nav a:hover{background:var(--line2); color:var(--ink)}
+/* 锚点跳转留白：否则标题被粘性导航压住（坑 #15） */
+section{scroll-margin-top:24px}
+
+/* ═══════════════ 5. 章节 ═══════════════ */
+main{padding:8px 0 72px}
+section{padding:60px 0 0}
+section>h2{display:flex; align-items:baseline; gap:12px; margin-bottom:20px}
+section>h2 .num{
+  font-size:13px; font-weight:700; letter-spacing:.06em;
+  color:var(--amber-t); flex:0 0 auto;
+}
+.sub{font-size:14.5px; color:var(--ink3); margin:-10px 0 22px}
+
+/* ═══════════════ 6. 卡片与栅格（子项必须 min-width:0，坑 #10） ═══════════════ */
+.card{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:20px 22px; margin:0 0 var(--gap); min-width:0;
+}
+.card>h3,.card>h4{margin-top:0}
+.card>:last-child{margin-bottom:0}
+.grid2,.grid3{display:grid; gap:var(--gap); margin:0 0 var(--gap)}
+.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid2>*,.grid3>*,.axis>div{min-width:0}
+@media(max-width:860px){ .grid2,.grid3{grid-template-columns:minmax(0,1fr)} }
+
+/* 语义底纹卡片：底色用 *bg，描边用 *line，标题文字用 *-t */
+.card.amber{background:var(--amberbg); border-color:var(--amberline)}
+.card.green{background:var(--greenbg); border-color:var(--greenline)}
+.card.blue{background:var(--bluebg);  border-color:var(--blueline)}
+.card.teal{background:var(--tealbg);  border-color:var(--tealline)}
+.card.purple{background:var(--purplebg); border-color:var(--purpleline)}
+.card.red{background:var(--redbg);   border-color:var(--redline)}
+.card.amber h3,.card.amber h4{color:var(--amber-t)}
+.card.green h3,.card.green h4{color:var(--green-t)}
+.card.blue h3,.card.blue h4{color:var(--blue-t)}
+.card.teal h3,.card.teal h4{color:var(--teal-t)}
+.card.purple h3,.card.purple h4{color:var(--purple-t)}
+.card.red h3,.card.red h4{color:var(--red-t)}
+
+/* 结论框（每章末尾的判断） */
+.verdict{
+  border-left:3px solid var(--amber); background:var(--amberbg);
+  border-radius:0 var(--radius) var(--radius) 0;
+  padding:16px 20px; margin:20px 0 0;
+}
+.verdict h4{color:var(--amber-t); margin:0 0 6px; font-size:15px}
+.verdict p:last-child{margin-bottom:0}
+
+/* 提示框（中性） */
+.callout{
+  border:1px dashed var(--line); border-radius:var(--radius);
+  padding:14px 18px; margin:0 0 var(--gap); color:var(--ink2); font-size:15px;
+}
+.callout>:last-child{margin-bottom:0}
+
+/* ═══════════════ 7. 数据元件 ═══════════════ */
+.stat{display:flex; flex-direction:column; gap:2px; min-width:0}
+.stat .v{font-size:30px; font-weight:700; line-height:1.15; color:var(--ink)}
+.stat .u{font-size:12.5px; color:var(--ink3)}
+.tag,.pill{
+  display:inline-block; font-size:11.5px; font-weight:600; line-height:1;
+  padding:4px 8px; border-radius:999px; margin:0 4px 4px 0;
+  background:var(--line2); color:var(--ink2);
+}
+.tag.amber{background:var(--amberbg); color:var(--amber-t)}
+.tag.green{background:var(--greenbg); color:var(--green-t)}
+.tag.blue{background:var(--bluebg);  color:var(--blue-t)}
+.tag.teal{background:var(--tealbg);  color:var(--teal-t)}
+.tag.purple{background:var(--purplebg); color:var(--purple-t)}
+.tag.red{background:var(--redbg);   color:var(--red-t)}
+
+/* 键值表（紧凑事实列表） */
+.kv{display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:0 0 1em; font-size:15px}
+.kv dt{color:var(--ink3); white-space:nowrap}
+.kv dd{margin:0; min-width:0}
+
+/* 步骤条（上手路径 / 落地顺序） */
+.steps{list-style:none; padding:0; margin:0 0 var(--gap); counter-reset:st}
+.steps>li{
+  position:relative; padding:0 0 18px 38px; margin:0;
+  border-left:1px solid var(--line); counter-increment:st;
+}
+.steps>li:last-child{border-left-color:transparent; padding-bottom:0}
+.steps>li::before{
+  content:counter(st); position:absolute; left:-13px; top:0;
+  width:26px; height:26px; border-radius:50%;
+  background:var(--card); border:1px solid var(--line);
+  color:var(--amber-t); font-size:12.5px; font-weight:700;
+  display:flex; align-items:center; justify-content:center;
+}
+.steps>li>b{display:block; margin-bottom:2px}
+
+/* ═══════════════ 8. 表格 ═══════════════ */
+.tw{overflow-x:auto; margin:0 0 var(--gap)}   /* 表内横向滚动是设计内的 */
+table{width:100%; border-collapse:collapse; font-size:14.5px; background:var(--card)}
+caption{caption-side:top; text-align:left; font-size:13px; color:var(--ink3); padding-bottom:8px}
+th,td{padding:9px 12px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top}
+thead th{
+  font-size:12.5px; letter-spacing:.04em; color:var(--ink2);
+  border-bottom:1.5px solid var(--ink3); white-space:nowrap;
+}
+tbody tr:nth-child(even){background:var(--line2)}
+td.num,th.num{text-align:right; font-variant-numeric:tabular-nums}
+/* 窄屏：表格转块级横向滚动，绝不允许撑破页面（坑 #10 / [C]） */
+@media(max-width:760px){ table{display:block; overflow-x:auto} }
+
+/* ═══════════════ 9. 图表（手写 SVG） ═══════════════ */
+figure{margin:0 0 32px; min-width:0}
+.fig-box{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:16px; overflow-x:auto; min-width:0;
+}
+.fig-box svg{display:block; width:100%; height:auto; min-width:600px}
+figcaption{font-size:13px; color:var(--ink3); margin-top:10px; line-height:1.6}
+figcaption b{color:var(--ink2); font-weight:650}
+/* 位图（仅在无法用 SVG 表达时使用，必须 base64 内嵌） */
+figure img{display:block; max-width:100%; height:auto; border-radius:6px; margin:0 auto}
+
+/* ═══════════════ 10. 来源与页脚 ═══════════════ */
+.src{font-size:13px; color:var(--ink3); margin:6px 0 0}
+.src a{color:var(--ink3); border-bottom-color:var(--line)}
+ol.refs{font-size:13.5px; color:var(--ink2); padding-left:1.6em}
+ol.refs li{margin:.45em 0}
+ol.refs .t{color:var(--ink3)}
+footer{
+  border-top:1px solid var(--line); padding:28px 0 56px;
+  font-size:13px; color:var(--ink3);
+}
+footer .wrap{display:flex; flex-wrap:wrap; gap:8px 24px; justify-content:space-between}
+
+/* ═══════════════ 11. 打印 ═══════════════ */
+@media print{
+  nav{display:none}
+  section{padding-top:28px; break-inside:avoid}
+  figure,.card,.verdict{break-inside:avoid}
+  body{background:#fff}
+}
+</style>
+</head>
+<body data-page-node-id="a1OupXkWh9KAKlTQ5oh652">
+
+<header data-page-node-id="a6UrbBbyQpOwwReu235Bzc" class="hero">
+  <div data-page-node-id="tna98scWvHvqMm20ERw4Hz" class="wrap">
+    <p data-page-node-id="Qd8uGponZqfYcNqgakHsHP" class="kicker">AI 技术研究</p>
+    <h1 data-page-node-id="04uTRmVKsEjJi2FtuCHoVM">Forma：Rust 重写无头 Blender 的实证盘点</h1>
+    <p data-page-node-id="KCNB4PiHGQ0Fb92YlgIj6O" class="lead">Forma 替换的不是 Blender 本体，而是智能体调用 bpy 的那段循环：1.7 MB 纯 Rust 内核把建模、布尔、不变量校验与四视图预览压进一次事务求值。性能数字均为作者自测，拓扑严格也不等于语义正确；本文并置四条 Rust×Blender 路线与全部反证据。</p>
+    <div data-page-node-id="nnrquMa5bFQxBKjlm6VUOB" class="meta">
+      <span data-page-node-id="NJFcZlqfTHliMLY1fQjUDO">2026-12-04</span>
+      <span data-page-node-id="LdGNqKRBlv3MYSg4UaTEUS">技术调研</span>
+      <span data-page-node-id="DLCixFuf79tLEzFfqJpQiS">Rust × Blender 生态实证盘点</span>
+    </div>
+  </div>
+</header>
+
+<nav data-page-node-id="g0AFpuCLgQoykq3U9RSn7A">
+  <div data-page-node-id="yG6GFkYEi7abZ6WmIj7WdE" class="wrap">
+    <!-- 目录项由 build_doc.py 从各章节的 data-nav 自动生成；手写时按需增删 -->
+    <!--NAV_START-->
+    <a data-page-node-id="dptbJNpnmoeXrkzbZ5vr2b" href="#s01">01 核心判断</a>
+    <a data-page-node-id="0rXShBMPyFciF00rrIfQ4E" href="#s02">02 问题界定</a>
+    <a data-page-node-id="AT04rliUhkITidPtUWYoK5" href="#s03">03 四条路线</a>
+    <a data-page-node-id="ATDEaaVFyDzMxSdgT1ijtm" href="#s04">04 架构与数据流</a>
+    <a data-page-node-id="L0CN2Jrh5Q7Yll6clZLu2Q" href="#s05">05 语言与反馈</a>
+    <a data-page-node-id="O8Qcjqww8BEYBDVgxYnP5M" href="#s06">06 证据与反证据</a>
+    <a data-page-node-id="pgWStxgplld7AhhM5QngjS" href="#s07">07 对比与选型</a>
+    <a data-page-node-id="AmOpSFovCVMq5eFHSw1Mn2" href="#s08">08 局限与风险</a>
+    <a data-page-node-id="fp56tAnCOr5OMEstNAATak" href="#s09">09 落地路径</a>
+    <a data-page-node-id="jS9DEDZymWGi3cROO5USbR" href="#s10">10 结论与来源</a>
+    <!--NAV_END-->
+  </div>
+</nav>
+
+<main data-page-node-id="wzdsXJczDHBaIrHmJFBGeW">
+<div data-page-node-id="Mg1t6Z3Bdh56GXhGkoHgEI" class="wrap">
+
+<section data-page-node-id="siK8jcGaFArpYuHSR9FXAm" id="s01" data-nav="核心判断">
+  <h2 data-page-node-id="QHTn2Y4M8KEGuQfhYeDgiI"><span data-page-node-id="QE4HBXNpEk301VBpoCHYs5" class="num">01</span>核心判断</h2>
+  <p data-page-node-id="CK58dcBfvppPlQbTrK7rmI" class="sub">只读这一页也能带走结论：Forma 替换的是脚本循环，不是 Blender。</p>
+
+  <div data-page-node-id="7citZvsitiqHFRB3zEsa17" class="grid3">
+    <div data-page-node-id="4HEIEIWejLveZjszqHMvAA" class="card"><div data-page-node-id="zf69gzzgdTh6ACepIQV3px" class="stat"><span data-page-node-id="hyMJgaEpUrVZvfCRTeH3j5" class="v">1.7 MB</span><span data-page-node-id="BihaQqSuxO2wdo1hPX90OG" class="u">原生二进制（作者自报）</span></div></div>
+    <div data-page-node-id="kL0cz43ZRupvz5edXLswpt" class="card"><div data-page-node-id="lFOAPybvrwTL05aZgYixHC" class="stat"><span data-page-node-id="F3n1OBSMimGHSYcDZ6JQ5p" class="v">530×</span><span data-page-node-id="cVbMlBnAZbZXVpXSUdXrKg" class="u">相对 953 MB 安装体积</span></div></div>
+    <div data-page-node-id="9CnPFWMBZU0ATTPc1DEzqY" class="card"><div data-page-node-id="I6ARsaB8UbQ4sbjoYlnbko" class="stat"><span data-page-node-id="GahklEiWYOa2HaA4oxn6cE" class="v">3.49×</span><span data-page-node-id="PqpC5ZYsifyTnO8HgJ0L5h" class="u">更少的 completion token</span></div></div>
+  </div>
+
+  <ol data-page-node-id="b7zuAqB101Osf779yV2HDg">
+    <li data-page-node-id="3gfiGRhFYHBdPFwN5sVJMK"><b data-page-node-id="WRavJQt6ZY2vCfNUtNu1hP">它不是「Rust 重写 Blender」，而是「重写 agent 真正调用的那一个切片」。</b>建模、布尔、倒角、预览导出被重新实现；动画、雕刻、物理渲染、完整 `.blend` 读写都不在范围内。被替换的对象是 <code data-page-node-id="QZpk4oW7xBCMHqW4zqTly0" data-pnid-children="eGsU9WOBq5WGXBqNkeWbX4">bpy</code> 脚本循环，不是 DCC 软件。</li>
+    <li data-page-node-id="oviZmgixHdzqaEiaix7BEr"><b data-page-node-id="uqyJzGv5WrCCMyIlOtiYAe">真正的产品创新是 token 预算，不是体积。</b>把「脚本 → 不变量检查 → 反馈 → 导出」压进一次 <code data-page-node-id="ECN0VcUjxPSGhsFZfA6j9B" data-pnid-children="fxUTvazEIcfIbSYX2RFygb">eval</code> 调用，MCP Four tools 的 schema 控制在千 token 量级，短语言替代冗长 API 调用。体积只是让这套循环能塞进无 GPU 沙箱的副作用。</li>
+    <li data-page-node-id="hLHka4RpMFheJeV3Pxh6di"><b data-page-node-id="SvqpXWjgo0lZibHKNHwSAH">架构上的胜负手是「把不变量变成硬约束」。</b>双精度多面体网格 + BVH 局部布尔 + 提交前的流形检查 + <code data-page-node-id="pEQydAzQ0wUTLBLW63wmRj" data-pnid-children="i40qkwr5wM4glOE1ixHCsx">Arc</code> 写时复制回滚，让失败的布尔操作返回明确失败信号，而不是一份静默损坏的网格。</li>
+    <li data-page-node-id="S8ANsBfyOaMccUUhQV53Z0"><b data-page-node-id="lZsg2mfqtF27og7CKaKzFd">「严格」检查的是拓扑，不是设计意图。</b>第三方实测里，一个放错位置的杯柄通过了全部 <code data-page-node-id="4weBouHkk8XPlSv84pYpxu" data-pnid-children="ZaZGgoCFDyG9IP3Co9vkpN">WT=ok NM=0</code> 检查——只有渲染预览能发现。这是整套设计最需要人工兜底的地方。</li>
+    <li data-page-node-id="EFUvuYqkoNOWTZokoLaogG"><b data-page-node-id="h9CSJq128MzwtWiIeUkk5t">最亮眼的数字来自重试阶段，不是一次成功率。</b>Pass@3 从 79.1% 升到 95.5%（+16.4pp），但 Pass@1 只从 55.2% 升到 67.2%（+12pp）；在 glm-5.4、grok-4.7 等模型上 Forma 的首次通过率反而更低。收益来自「失败快、反馈短、改得快」。</li>
+    <li data-page-node-id="cDc9V6t1FmmdzCxCd0VAkU"><b data-page-node-id="3vymET6aMm8XFVCsborAwx">Rust × Blender 实际有四条路线，Forma 只是其中「替代内核」这一条。</b>如果你的目标是增强现有 Blender 工作流而非绕开它，嵌入式 MCP 与渲染桥方案更对路。</li>
+    <li data-page-node-id="ajjF8WZzGZrSxvh9IOKgaX"><b data-page-node-id="zO2dpdwzkNdHAwQxtAIkEG">项目只有 2 天大，所有数字都是作者自测，且版本号与数字一天三变。</b>适合做 A/B 实验和低风险场景；不适合作为生产链路的唯一依赖。</li>
+  </ol>
+
+  <div data-page-node-id="9g3bq9j6JvNutZAnkJTnGF" class="verdict">
+    <h4 data-page-node-id="e4M1qHQKsjxmBCmPwCewTq">本章判断</h4>
+    <p data-page-node-id="y5P6j3JfBCuNikyoYBQtDe">Forma 值得关注的原因不是「Rust 打败 Blender」，而是它第一次把「智能体可读的几何反馈」当成内核设计约束。把它当成一个面向智能体的专用建模内核去评估，结论会准确得多。</p>
+  </div>
+</section>
+
+<section data-page-node-id="CZBKGQpwSqMYiBR18tfs3C" id="s02" data-nav="问题界定">
+  <h2 data-page-node-id="8spR6AzbHEmQHhlbYwSDRZ"><span data-page-node-id="oqSQkhm19FfWTk41D06icY" class="num">02</span>问题界定</h2>
+  <p data-page-node-id="vEP1Gh78vOPb8moPBnsQEH" class="sub">先厘清「agent 做 3D」到底卡在哪，再看 Forma 切的那一刀。</p>
+
+  <p data-page-node-id="KxEB0a8QwvEzzasJ2eC54t">桌面 3D 套件和自主智能体的优化目标几乎相反：前者默认有人盯着 GPU 视口、用鼠标选面、能容忍数百 MB 安装；后者无头运行、为上下文里每个 token 付费、除非引擎主动回传结构化几何事实，否则没有视觉反馈。Forma 的动机文档把这种错配归纳为四类结构性失败模式<span data-page-node-id="wMr33WW2dqsSvlYrpkHEyz" class="src">[一手：docs/explanation/why-forma.md]</span>。</p>
+
+  <div data-page-node-id="ZltdDsI2lGuNvQREurcpWA" class="tw"><table data-page-node-id="UaOGCqDTI8eGGQnTdgBH10">
+    <caption data-page-node-id="tPEW9rUdH2S6CKpbtcaPFx">表 1 · 用 <code data-page-node-id="7wqlee71wVHi8XkQwTAs9A" data-pnid-children="1NPBN829N2miv0Uj2nFxgj">bpy</code> 驱动 Blender 的四类失败模式</caption>
+    <thead data-page-node-id="e4y8CuWGHosCWXMENwhwwI"><tr data-page-node-id="Kmvz8OVMhzSYRiHadtIEE1"><th data-page-node-id="fg6NMri382D2GHop0s2OBp">失败模式</th><th data-page-node-id="NC9sRrDVRnVmdVInVRC1Ju">具体表现</th><th data-page-node-id="nXf89NbgyNESHQ9RURBOLE">对智能体的代价</th></tr></thead>
+    <tbody data-page-node-id="MexVCZkmmDMn0Vl4H23LLa">
+      <tr data-page-node-id="oBKXTuDCaCCS7yBknHezUt"><td data-page-node-id="GsUgKz3Yu555TZxaMMVFUR">整数拓扑索引脆弱</td><td data-page-node-id="ZFlSc5GHoPp8NHYjxLBF4G"><code data-page-node-id="poNMzA1I3bCLTnbDxOz4pW" data-pnid-children="3RZoeGfS6YeahLjkfNdSWN">faces[14]</code> 这类选择；上游一次布尔或细分就重排所有索引</td><td data-page-node-id="HfdO0FPMZQF15O1ZrHoT9Q">小改动引发静默的几何损坏，且难以定位</td></tr>
+      <tr data-page-node-id="PgKVUR04qZeWGIngiqIk0Y"><td data-page-node-id="FN6JnED50CKmkT0I5yhOts">命令式样板冗长</td><td data-page-node-id="b1HEFasPIqCtLq3Ewy7HBH">对象模式切换、修改器栈调用、bmesh 更新、变换清理</td><td data-page-node-id="5i8JMYMXOU5CIDBn7Os9IP">token 成本、延迟、语法与状态错误概率同步上升</td></tr>
+      <tr data-page-node-id="ISmkskkeFmXbVBXMyoRIRi"><td data-page-node-id="wkihXjTbB5NsIZLKuZAR4B">非流形失败静默</td><td data-page-node-id="U27NhPsC6q5YEM7GyciJxE">开放边、反向绕序、零面积面、非流形缝不会抛异常</td><td data-page-node-id="T70yWcShTKjqU5Ktd0Ixxy">切片器或游戏引擎在脚本结束后才发现损坏</td></tr>
+      <tr data-page-node-id="uM2luPetgXyNhmLSSmEj7p"><td data-page-node-id="CQcifzWQmeQDSUISfSUyeJ">部署体积沉重</td><td data-page-node-id="62mzTdhubaWaGrpN6niT4R">完整桌面运行时 &gt;1 GB</td><td data-page-node-id="fWCBTQktrjghT5LuweFwdO">CI、边缘节点、离线沙箱、容器里难以快速确定性验证</td></tr>
+    </tbody>
+  </table></div>
+
+  <p data-page-node-id="UJWnkjH7I8kTq18Hh0ztgA">这四类问题对应四种不同的解法，彼此不能混为一谈。把它们分开，才能判断 Forma 到底在跟谁竞争。</p>
+
+  <div data-page-node-id="RkI2chayvWKIxwt0Vm7jDx" class="tw"><table data-page-node-id="FB8v6Q4lsCDhyZqlGIWedb">
+    <caption data-page-node-id="Q58HXcVWdbjKBiENVcTCkX">表 2 · 概念分野：四种「让智能体产出 3D」的路径</caption>
+    <thead data-page-node-id="2U6rUMYElzT3zh8bDgr7n0"><tr data-page-node-id="CThHCyFv5DiXasxBLRnKvf"><th data-page-node-id="h6pLFNouaL3SPRWbhkwPeh">路径</th><th data-page-node-id="Ob4UGqMCvTDZ90S72sqfdx">代表</th><th data-page-node-id="nyzqghAbguIe8QagfO9yuS">产出物</th><th data-page-node-id="NODmJrVHmqRe4iDu5I0zEN">几何真值来源</th><th data-page-node-id="niQBMSJsV9C4QkADSdF0rb">尺寸精度</th></tr></thead>
+    <tbody data-page-node-id="j28XVz7YmwnhbCBrV1YETi">
+      <tr data-page-node-id="U8aB3hqqPrwOoaVKNKZjkv"><td data-page-node-id="CPxeyaff2QDIYHtTZe3GlF">桌面 DCC 脚本化</td><td data-page-node-id="itkO4ZcjN3ryS70AAjNiJ8">Headless Blender + <code data-page-node-id="ur9sf9YzZXKSJjsDMkqhUj" data-pnid-children="tQL1NhA0FwDX6luiATxYSa">bpy</code></td><td data-page-node-id="0bApf4frTxRAgnLG9h6ZYB"><code data-page-node-id="xAojLgtZQPicblTOtDrhjM" data-pnid-children="HmbrqsUhyoXDucCgOe4tik">.blend</code> / 导出网格</td><td data-page-node-id="dF0z3WukElNH2wXDH1ImrO">Blender 的修改器栈</td><td data-page-node-id="TARFAcbOQiBpcOhgnSsAqr">高，但脚本脆弱</td></tr>
+      <tr data-page-node-id="NHmE47KX3OC9qxc2EGo8qx"><td data-page-node-id="Uk4dZxzECFgNODrArpnFuT">无头建模内核</td><td data-page-node-id="hDc2HPa4cU5hvRADcGlmAG"><b data-page-node-id="IFihiS3hn1inqiAjg4nE3d">Forma</b>、OpenCascade 类 CAD 内核</td><td data-page-node-id="7JTznWbSSxBXTQKF6U2OHT">网格 / 工程图 / 打印文件</td><td data-page-node-id="KwyL7YeFwAFDXNaK961nyb">内核自身的不变量检查</td><td data-page-node-id="ETIvhmN05MHM0slsBS7cFY">Exact-dimension 任务</td></tr>
+      <tr data-page-node-id="Aq3jzgSVLKW1ezryHUEuAV"><td data-page-node-id="7A0nGfd2H2OQiAuooL13l8">托管生成服务</td><td data-page-node-id="dNHFJWBMEow29nyoWl0kmH">文本 / 图像转 3D API</td><td data-page-node-id="F9o31RIRGDQK3JBDt5nFXJ">有机资产网格</td><td data-page-node-id="9JJvhe0P1UlLxoxBKtpNcg">模型输出，无拓扑保证</td><td data-page-node-id="Kv4kUBLZBNfXiEoicHaAJs">不保证</td></tr>
+      <tr data-page-node-id="V8tvHdGjb8jcNbPeaucU4j"><td data-page-node-id="YcYz8pQgMAbiKxc95CrOyo">代码生成前端</td><td data-page-node-id="GOu2krajlUIQeRvslbE9RS">让模型写 Three.js 代码</td><td data-page-node-id="KpbrZOAGIlF3A7H2vCLMQm">可交互网页场景</td><td data-page-node-id="FcRcUwhlW81lAGlDuagLGD">浏览器渲染，无流形检查</td><td data-page-node-id="DNTwgsFmcVo76i9hbw54Xj">视需求而定</td></tr>
+    </tbody>
+  </table></div>
+
+  <div data-page-node-id="100ZiB9n2CmNn4ZA2AUQvG" class="callout">
+    <p data-page-node-id="17DTo5Oq8xJ6G8Mo6bt0Z9"><b data-page-node-id="1cvyQM0yhHS0PSDoJicKCm">判别式：</b>如果任务是「按给定尺寸做一个可打印 / 可装配的零件」，并且智能体需要在无人值守下自行验证，就落在无头建模内核这一格；如果要的是有机造型、角色资产或渲染好的场景，Forma 的能力边界之外。</p>
+  </div>
+
+  <div data-page-node-id="pqUnOEzm4SZHmcBoV5HL9m" class="verdict">
+    <h4 data-page-node-id="IbBXAPBaIByqZEyqxp23nV">本章判断</h4>
+    <p data-page-node-id="kcUA6WXD9mx5xOmAgG9u64">Forma 的问题定义是成立的，但它只覆盖四类失败模式中的一类半：拓扑索引、样板代码、部署体积解决得彻底；非流形静默失败被技术上解决（拓扑层面），语义层面的正确性仍需人看图。</p>
+  </div>
+</section>
+
+<section data-page-node-id="UxCpEJ3XW2EcxSrd36A1nQ" id="s03" data-nav="四条路线">
+  <h2 data-page-node-id="pCEmTufXFxL7cSg2jI3DhT"><span data-page-node-id="H4RQ1SacZe7Xtc31D565T6" class="num">03</span>四条路线</h2>
+  <p data-page-node-id="slVpYqlRN5YshgImVXMZLm" class="sub">「Rust 构建的 Blender 相关项目」不是一件事，而是四种完全不同的介入方式。</p>
+
+  <p data-page-node-id="cHaIMl4Eyxm4gjOHKAtDq6">把视线从 Forma 拉远，当下至少存在四条并行路线。它们的差别不在语言，而在于<b data-page-node-id="vtV6Xulzp6u3wxuF0pzS4f">Rust 被放在哪一层</b>：是替换内核、只做传输、做数据桥，还是只重画界面。</p>
+
+  <figure data-page-node-id="gtCLNEVMjuL12qqk9zoH8N">
+    <div data-page-node-id="rhfmeERYgvXkfM0Hs3o8FC" class="fig-box">
+      <svg data-page-node-id="7yH5ALAgTBe5fBPNONVZy8" viewBox="0 0 960 400" role="img" aria-label="Rust 介入 Blender 生态的四条路线：替代内核、传输增强、数据桥接、界面重现">
+        <rect data-page-node-id="bDbf4ZtWKfk9fzXYpdoLk7" x="40" y="46" width="440" height="152" rx="8" fill="#FBF1E4" stroke="#B45309"></rect>
+        <text data-page-node-id="GKH8DH3tA8skj2PWXB5ERL" x="60" y="76" font-size="15" font-weight="700" fill="#8F3F06">路线 A · 替代内核</text>
+        <text data-page-node-id="BcIXghLxC9MEpA6LPAYROw" x="60" y="102" font-size="13" font-weight="600" fill="#16181D">代表项目：wrong-nebula/forma</text>
+        <text data-page-node-id="P8YhUaRqlzKkwDMh4WWBVz" x="60" y="128" font-size="12" fill="#333941">Rust 重写建模内核与预览器</text>
+        <text data-page-node-id="uQoDA3oZVNGzG3r6153EmK" x="60" y="150" font-size="12" fill="#333941">绕开 Blender，直接给智能体一个 headless 引擎</text>
+        <text data-page-node-id="6IcTcG39XhmD4I21QFL1HF" x="60" y="176" font-size="12" fill="#4A505A">代价：无动画 / 雕刻 / 完整渲染</text>
+
+        <rect data-page-node-id="5cQwk6gPwx7H4BVZ1buwl0" x="500" y="46" width="420" height="152" rx="8" fill="#E9F1F9" stroke="#2F6FB0"></rect>
+        <text data-page-node-id="BEJvesZwWcbEHkPERr64M8" x="520" y="76" font-size="15" font-weight="700" fill="#1F5288">路线 B · 传输增强</text>
+        <text data-page-node-id="E1nejTZNty8szc7dKfKJ4N" x="520" y="102" font-size="13" font-weight="600" fill="#16181D">代表项目：blender_mcp（Rust）</text>
+        <text data-page-node-id="oc44HO6IRaqpe6YDhFGsPm" x="520" y="128" font-size="12" fill="#333941">Rust 做 Tokio / HTTP / SSE 与主线程桥</text>
+        <text data-page-node-id="H5xyrRCHAJAn5VvzJ2EBBj" x="520" y="150" font-size="12" fill="#333941">工具逻辑留在 Blender 的 Python runtime</text>
+        <text data-page-node-id="RiIjQWaizqCY9p2BLp4AuQ" x="520" y="176" font-size="12" fill="#4A505A">代价：仍依赖 Blender 5.x 本体</text>
+
+        <rect data-page-node-id="EUTUzZhYjuxVGetEYhHlne" x="40" y="214" width="440" height="152" rx="8" fill="#E6F2F1" stroke="#0F766E"></rect>
+        <text data-page-node-id="hVnCLNcWEeNsFt40xeesy5" x="60" y="244" font-size="15" font-weight="700" fill="#0A5750">路线 C · 数据桥接</text>
+        <text data-page-node-id="nR4dhAvlKv5rH7ElY7oZPC" x="60" y="270" font-size="13" font-weight="600" fill="#16181D">代表项目：primase-blender</text>
+        <text data-page-node-id="CNumA1vieLsASxLeYsP9o0" x="60" y="296" font-size="12" fill="#333941">Rust 写出场景与材质节点图</text>
+        <text data-page-node-id="YB9cklinvvzEM4h2DFVwKM" x="60" y="318" font-size="12" fill="#333941">交给 Blender / Cycles 渲染，用 AOV 校验</text>
+        <text data-page-node-id="fuuKEzDw6V5LtUQHKUnWGT" x="60" y="344" font-size="12" fill="#4A505A">代价：渲染阶段仍需 Blender 在场</text>
+
+        <rect data-page-node-id="flB7eH0CKCiVtkmzaBEZI6" x="500" y="214" width="420" height="152" rx="8" fill="#F0EAF9" stroke="#6D3FB5"></rect>
+        <text data-page-node-id="OX8PHAxAlxdDvQczn5hSnQ" x="520" y="244" font-size="15" font-weight="700" fill="#5A3099">路线 D · 界面重现</text>
+        <text data-page-node-id="c0UJ30kOntP2NtsxWDsKRq" x="520" y="270" font-size="13" font-weight="600" fill="#16181D">代表项目：blenderui</text>
+        <text data-page-node-id="h6lLf9RC7V3DCiWLiOBtC3" x="520" y="296" font-size="12" fill="#333941">gpui 语法 + BUI C kit 重现 Blender 控件</text>
+        <text data-page-node-id="ACblMl4lI0ZlTTS1052gXU" x="520" y="318" font-size="12" fill="#333941">HTML / CSS 与明暗主题</text>
+        <text data-page-node-id="HLuNcK1rhNltCZm1bcqxaw" x="520" y="344" font-size="12" fill="#4A505A">代价：只有 UI，没有建模内核</text>
+      </svg>
+    </div>
+    <figcaption data-page-node-id="6f9tSsHEhIdvUM9Ke1BYuG"><b data-page-node-id="VdCRbgddsHzFd7nHXddIBA">图 1 · Rust 介入 Blender 生态的四条路线。</b>分类为本研究基于各项目 README 的归纳<span data-page-node-id="qshXdLzU0kkeTrtwzyPCWB" class="src">[建模]</span>；项目事实来源：各项目 README / lib.rs，2026-11 至 2026-12。</figcaption>
+  </figure>
+
+  <div data-page-node-id="M2K8VQ6qKAOagjAeqWrWZf" class="tw"><table data-page-node-id="ChXcOgX9PzTrSLn1KMlNUr">
+    <caption data-page-node-id="r6qh8SpBvRTrMCYy0Io20n">表 3 · 四条路线对比矩阵</caption>
+    <thead data-page-node-id="gdAFgCYZX604MHgbW9qYFW"><tr data-page-node-id="NUIXnYCfc7DZurDR4FaYOA"><th data-page-node-id="3T8JKpyYo7TGAMlMcE8dQH">路线</th><th data-page-node-id="0bjPpaOeXoSho6Yv6GLhyc">Rust 负责</th><th data-page-node-id="WcNElmM5pgPc00S7SglerR">Blender 的角色</th><th data-page-node-id="cxFyNm8EgnabDC6dYzK1Xv">适合谁</th><th data-page-node-id="bA2q3jGxfvDFmjFL0ai9jI">成熟度信号</th></tr></thead>
+    <tbody data-page-node-id="VBsuYQsGIaESlwNzGEQdz9">
+      <tr data-page-node-id="YLAEMCn8hTnmd6attxur5O"><td data-page-node-id="A1x4ztzDfGeskWRhVzmMAI">A 替代内核（Forma）</td><td data-page-node-id="AoUs01ql97jJGG9kW2PoYN">全部几何、语言、渲染、导出</td><td data-page-node-id="CpmAFAZMwGpEnECijFsuz2">不需要，仅在导出 <code data-page-node-id="fDTkiHyRR6SAjgH4mMAaMN" data-pnid-children="LzL4RkZpZrEYhf3NRRuPk6">.blend</code> 时作为桥</td><td data-page-node-id="saP4Y9mCNOBIeNEH2u74kT">无人值守的智能体精确建模</td><td data-page-node-id="GdrjF6zyZh3SsGQ4jhXNtX">2026-12-02 建库，3 天 5,783 star，43 open issues</td></tr>
+      <tr data-page-node-id="a8AjqFK8eVbAMWHzj7rVII"><td data-page-node-id="w8xMmBYudSq09HuAlmfb1T">B 传输增强</td><td data-page-node-id="nZ4BOUGsQkL7JlyjcaB8pq">Tokio / HTTP / SSE、主线程桥、panic 隔离</td><td data-page-node-id="yOY4QWvR5LEwcXAYqzseNa">宿主，工具逻辑仍跑在 Blender 内</td><td data-page-node-id="q9AcQoaOFvrdnreJjDHsx3">已有 Blender 资产与工作流</td><td data-page-node-id="5OpQlCGRqiIqKxCUxNgGgo">需 Blender 5.1+/5.2+，更新于 2026-11-03</td></tr>
+      <tr data-page-node-id="ODBL0xW2OJEHioelju6AeC"><td data-page-node-id="xAEVAJ4gYkH27R6frsuU2T">C 数据桥接</td><td data-page-node-id="f0hEon0pI9ntJ848zJURKs">世界描述、材质节点图、可比对报告</td><td data-page-node-id="xxE4AuAlbpZKvPXqkFWVUx">渲染器与 <code data-page-node-id="vJP3778BZCHXHuGbZUXtCf" data-pnid-children="QgTryjAmGHfSu87hGz6avS">.blend</code> 落盘者</td><td data-page-node-id="SXL27cOHIXuIb1ty1I4umN">需要 Cycles 真实材质与 AOV 的管线</td><td data-page-node-id="G9psjdGOKhAgaC3v2HRezI">0.2.0（2026-11-06），2 个不稳定版本</td></tr>
+      <tr data-page-node-id="nuZ2ktxDZcMAF7AruUcA7z"><td data-page-node-id="FHypk7q9SCkaFX7b0vIq4l">D 界面重现</td><td data-page-node-id="IIaHISSFMSPM0EPHlaWFOw">布局、绘制、输入、控件库</td><td data-page-node-id="YCnodSHQqDr2OOYPBEythu">只作为视觉与交互参照</td><td data-page-node-id="57UUupmLo2vENOlElFkTnN">想用 Rust 写 Blender 风格工具的人</td><td data-page-node-id="kOSgBGYmpSkk1M9Cjgavl8">0.6.0（2026-11-26），7 个版本 / 4 次破坏性变更</td></tr>
+    </tbody>
+  </table></div>
+
+  <div data-page-node-id="zhNh1MwACwnqLmKbtnVYDs" class="verdict">
+    <h4 data-page-node-id="zMzEGok6Na8yANjvqsbqQP">本章判断</h4>
+    <p data-page-node-id="xDYycp7qeIntrfjGuEc4y2">「Rust 重写 Blender」是标题党式的概括。准确说法是：Rust 正在从四个方向蚕食 Blender 的不同层，Forma 选择的是最难也最有杠杆的一层——把几何内核本身变成智能体可调用的确定性服务。</p>
+  </div>
+</section>
+
+<section data-page-node-id="tIlcHBuuJzzarxSkjoetHm" id="s04" data-nav="架构与数据流">
+  <h2 data-page-node-id="kXw6AmrqWj9uzNMtJ5EODG"><span data-page-node-id="h5eXPoplWGYoQh8ws4Q8DJ" class="num">04</span>架构与数据流</h2>
+  <p data-page-node-id="cOMcfP6psI9xt0jRNRwcxN" class="sub">六个 crate、两层成员资格，所有运行表面共用同一个几何内核。</p>
+
+  <p data-page-node-id="eJFQBvt7l0C2MrtooIUUTz">Forma 的 Cargo workspace 把六个 crate 分成两组：<code data-page-node-id="E03fVk9YkXFMSYBGskLgVf" data-pnid-children="cPO0u8hePH34DqbIJn5b0N">default-members</code> 里的四个构成核心，<code data-page-node-id="TZdB9nAMj4JwE6rIzuMJDO" data-pnid-children="zViyES8uee3IU6vv4oGfKf">forma-wasm</code> 与 <code data-page-node-id="DbDEOiCi0F4vLH5ZUdbh0N" data-pnid-children="GVh9macVblBKOOWucE01Md">forma-server</code> 被刻意排除，避免只想要 CLI 或 MCP 的人付出编译时间与依赖成本。所有表面最终都委托同一组底层 crate 完成解析、执行、不变量校验、渲染与导出，因此同一段脚本在哪运行都得到相同几何<span data-page-node-id="xERICwK7d9NCOO1Hf7XBfG" class="src">[一手：docs/explanation/architecture.md]</span>。</p>
+
+  <figure data-page-node-id="Xnf0zLmfZBkukwBxeEezof">
+    <div data-page-node-id="7x3qZmANkir2wO5cTWvK8L" class="fig-box">
+      <svg data-page-node-id="OXjeHnkDTcvkL8DChJ1W9Q" viewBox="0 0 960 380" role="img" aria-label="Forma 六 crate 分层架构：四个运行时表面经 forma-lang 委托 forma-core">
+        <rect data-page-node-id="yEkYhobmWxo26iP1Qi5js7" x="40" y="56" width="211" height="58" rx="6" fill="#E9F1F9" stroke="#2F6FB0"></rect>
+        <text data-page-node-id="yf0BTHynzsrnmPSP3cxwbB" x="145" y="82" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">forma-cli</text>
+        <text data-page-node-id="3hZ95lXrexiQPD2JEr97sP" x="145" y="101" text-anchor="middle" font-size="11" fill="#4A505A">native binary</text>
+        <rect data-page-node-id="koButzoVUUL1puYg17tv22" x="263" y="56" width="211" height="58" rx="6" fill="#E9F1F9" stroke="#2F6FB0"></rect>
+        <text data-page-node-id="g393rgI1VnYFI25YOdYBHr" x="368" y="82" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">forma-mcp</text>
+        <text data-page-node-id="0WZJkNJCI9dXI3hGUsirrW" x="368" y="101" text-anchor="middle" font-size="11" fill="#4A505A">stdio · 4 tools</text>
+        <rect data-page-node-id="boKr27duEi0n7gR9LqjoA7" x="486" y="56" width="211" height="58" rx="6" fill="#F0EAF9" stroke="#6D3FB5"></rect>
+        <text data-page-node-id="AxJ6OLZ0aVRZRIYpv6CKNy" x="591" y="82" text-anchor="middle" font-size="13" font-weight="600" fill="#5A3099">forma-wasm *</text>
+        <text data-page-node-id="V6ch2EJWISPgp0znDhnaUq" x="591" y="101" text-anchor="middle" font-size="11" fill="#4A505A">npm · edge · browser</text>
+        <rect data-page-node-id="YNk4j0IXASNlrTFQy0mJtM" x="709" y="56" width="211" height="58" rx="6" fill="#F0EAF9" stroke="#6D3FB5"></rect>
+        <text data-page-node-id="ur2DKdO8KvlYTDC8WSzHY9" x="814" y="82" text-anchor="middle" font-size="13" font-weight="600" fill="#5A3099">forma-server *</text>
+        <text data-page-node-id="Lki9gnKCksbO26HNFQubER" x="814" y="101" text-anchor="middle" font-size="11" fill="#4A505A">opt-in HTTP/1.1</text>
+
+        <line data-page-node-id="36ktmlQbdNXTvrRsvDBJsV" x1="145" y1="114" x2="145" y2="150" stroke="#4A505A"></line>
+        <line data-page-node-id="Z7hZNalLMMpNsKh7V7T5ru" x1="368" y1="114" x2="368" y2="150" stroke="#4A505A"></line>
+        <line data-page-node-id="JvO64bG22Pqlj795C3BuHe" x1="591" y1="114" x2="591" y2="150" stroke="#4A505A"></line>
+        <line data-page-node-id="dJl5mX4NzqwafqRpcs9PzR" x1="814" y1="114" x2="814" y2="150" stroke="#4A505A"></line>
+
+        <rect data-page-node-id="fgOKPF1uB6k8jInsMGHOqo" x="40" y="150" width="880" height="56" rx="6" fill="#E6F2F1" stroke="#0F766E"></rect>
+        <text data-page-node-id="g8ctr1sjn3DLzsT7E3oOl4" x="60" y="182" font-size="13" font-weight="600" fill="#0A5750">forma-lang</text>
+        <text data-page-node-id="ahB7dCVJedb28g3SGPV36U" x="900" y="182" text-anchor="end" font-size="12" fill="#333941">Forma-Pipe / Forma-DSL / GBNF · 按需 topic specs</text>
+
+        <line data-page-node-id="RlO9KmUM8igYf0i63Wgjy4" x1="480" y1="206" x2="480" y2="238" stroke="#4A505A"></line>
+
+        <rect data-page-node-id="1Sy7FOipvmKKzvbKDBY94J" x="40" y="238" width="880" height="82" rx="6" fill="#FBF1E4" stroke="#B45309"></rect>
+        <text data-page-node-id="SWXXE0fG2Gk2zmNUSs595w" x="60" y="268" font-size="13" font-weight="600" fill="#8F3F06">forma-core</text>
+        <text data-page-node-id="WRX73PrvHmcQAJnImK7HKE" x="60" y="291" font-size="12" fill="#333941">f64 PolyMesh · semantic selectors · BVH-localized CSG · MeshInvariants</text>
+        <text data-page-node-id="FNmAVJSmzCznrcFEDdyVfy" x="60" y="310" font-size="12" fill="#333941">Arc 写时复制 Scene · PNG / SVG / GLB / STEP / 3MF / STL / OBJ</text>
+
+        <text data-page-node-id="VojTf2YHOF0Y1RsAbscdHY" x="40" y="348" font-size="11" fill="#4A505A">* 标记为 opt-in crate，不在 Cargo 的 default-members 中</text>
+      </svg>
+    </div>
+    <figcaption data-page-node-id="KBrHigsWX9JD4x2o3xaWuU"><b data-page-node-id="pFm7vNXG3a3uvCmxaFK3tW">图 2 · 六 crate 分层。</b>蓝/紫为四个运行时表面，青为语言前端，琥珀为几何内核。来源：<span data-page-node-id="zeRQzysYex2Ni2wucF3EJ6" class="src">docs/explanation/architecture.md，2026-12</span></figcaption>
+  </figure>
+
+  <dl data-page-node-id="TffRitSFTumnZkmSOfTMGG" class="kv">
+    <dt data-page-node-id="7CSBttRrZrWre61D2mgVIN">forma-core</dt><dd data-page-node-id="c6xGIcg6AwbD6o821BTFyA">双精度多面体内核：<code data-page-node-id="dP8Pq6iOhLhvLXYw19WL68" data-pnid-children="v60ePwmw8qSdRdj7ZibmX1">PolyMesh</code>、语义面/边选择器、BVH 局部容差引导 CSG（含共面裁决与扰动重试）、细分/倒角/壳化/变形/曲线/UV/重网格、<code data-page-node-id="GliG4o0c7RR5NYUmmyXqeG" data-pnid-children="RPNkPAH0IPISzxspNM0cJH">Scene</code> 事务管理器、软件光栅化 PNG 与 SVG 工程图、单位模型、全部导入导出。</dd>
+    <dt data-page-node-id="dZCQXKh6eKHMfwaXm3rJxW">forma-lang</dt><dd data-page-node-id="M34ZeoP8Qimq4ZentKbhve">语言前端：<code data-page-node-id="waNEpQ4aSsREGdF1xPFczs" data-pnid-children="Ubfo78lpa7hAjru5KKx610">Forma-Pipe</code> 管道方言、行式 <code data-page-node-id="8x2Rz0om817px2cAHQ78yI" data-pnid-children="0Gj9suiuMnyKYhTzF166TD">Forma-DSL</code> 紧凑方言、内嵌 GBNF 语法，以及编译期核心规范与按需主题规范。</dd>
+    <dt data-page-node-id="mGz3t8PTKEoxBs3qDXQQHP">forma-mcp</dt><dd data-page-node-id="j3YCVwAvsy3Gfl7yC1xl2f">stdio JSON-RPC 2.0 服务器，只暴露 <code data-page-node-id="KnhbHL7VK2Mf2vkRP7mq1s" data-pnid-children="7OFoqS0Xd3EemEDXRWzQAg">eval</code> / <code data-page-node-id="g1GGin82jiZxraVupDE24A" data-pnid-children="wn2uKpcRQ3B63reCahvfX8">inspect</code> / <code data-page-node-id="wyaxCj7wogw6Pq7lk0cFFE" data-pnid-children="focxSAgOS5FMJUHV1GVtNF">tx</code> / <code data-page-node-id="Mm2lKOKOSn6einDgHvjHiN" data-pnid-children="NjFopk0gZkAD0eeSoGgBNu">export</code> 四个工具。</dd>
+    <dt data-page-node-id="08BB4jgGAsoDAekEo5hjtX">forma-wasm</dt><dd data-page-node-id="eaYdBnTX1m3KwNvIo5HhZn"><code data-page-node-id="YcRX0TAzTk6ikFgYNlkg6J" data-pnid-children="UidFA9sqAhjsUC8EFtkwgk">opt-level="z"</code> + 全量 LTO + 符号剥离 + 可选 <code data-page-node-id="pWR4pGeU6jrBff9ia96m1o" data-pnid-children="fC0yF1taNEddP1Ivfz6eCE">wasm-opt -Oz</code>；npm 包 <code data-page-node-id="QiwctrvJ5hVjga0BNw9q5T" data-pnid-children="WfcmSEUcVPeVqH61Zx9Ygw">forma-3d</code> 提供三个条件入口，覆盖 Workers / Edge / Node。</dd>
+    <dt data-page-node-id="49dCJoZrJZ0bCw3S5W3QUS">forma-server</dt><dd data-page-node-id="XCwCUmalgSLPvZ65ibLGCe">零依赖 HTTP/1.1 微服务。默认 CLI 允许文件导入、上限 4,096 条语句；服务端关闭文件导入、上限 1,024 条，并加 16 MiB 请求上限与 15 秒超时。</dd>
+  </dl>
+
+  <div data-page-node-id="XBpl4myfJVipm85ybglq6T" class="callout">
+    <p data-page-node-id="dHRh6bHdADM8wSju2ReEMN"><b data-page-node-id="7IrnM9CCp3uWGJHC42CWgz">单位边界也是刻意设计的：</b>内核内部一律是无单位的 <code data-page-node-id="7fzJQkhAof0EPYqPkkyCn7" data-pnid-children="PTOh5km9BYjyHGIkX2TEOp">f64</code> 模型坐标、右手 Z-up；单位随几何一起进快照。只在导出时换算——<code data-page-node-id="m0RAdzTCh5olUMH0Av37NC" data-pnid-children="tTYftng6UboZdiEvC8hOG0">.3mf</code>/<code data-page-node-id="CtRD4SsdiGBrKOtoDVA0Q5" data-pnid-children="lwQA2AEihRmdPXGCCsG1cG">.step</code> 写单位元数据，<code data-page-node-id="0C5n96Q6ldQFX0c2rabYZU" data-pnid-children="6Ok6Fe0fsGv1XgPzw4KNkW">.glb</code> 缩放到米并转 Y-up，<code data-page-node-id="QA75T9NvflHD0y28KVWw3l" data-pnid-children="HlIizT1N5QxCz7V4FfuCB0">.stl</code>/<code data-page-node-id="i199q1FfzgdSsc4ozuPD9E" data-pnid-children="idGiitQrKMfC3zWpDu9cSa">.obj</code> 保留原始模型坐标。</p>
+  </div>
+
+  <div data-page-node-id="EiwJbLF9toqVnqO29nTcPL" class="verdict">
+    <h4 data-page-node-id="AYvq09k8DebHQDlVpLtWfN">本章判断</h4>
+    <p data-page-node-id="M6Wm9EePogePpybJyQGis5">架构的真正价值是「同一几何真值 + 多表面零分叉」：MCP、CLI、WASM、HTTP 不是四套实现，而是同一内核的四种运输方式。这让基准数字跨平台可比，也是小体积能被当成硬约束守住的 organizational 前提。</p>
+  </div>
+</section>
+
+<section data-page-node-id="YJCunxGAGcJvuxrENEezTY" id="s05" data-nav="语言与反馈">
+  <h2 data-page-node-id="Z9JvI2NkBAtwnElegZSKfa"><span data-page-node-id="uNWcYz9bkwJOo4WXyDAgQk" class="num">05</span>语言与反馈</h2>
+  <p data-page-node-id="2uv5YjHpP21gUdXAo8nB4V" class="sub">从一行管道表达式，到一次带回滚的确定性求值和约 100 token 的反馈。</p>
+
+  <p data-page-node-id="yoJVXG8QRwog25kSp7h3OU">Forma-Pipe 是一条管道表达式：命名形状，然后链上操作。官方快速入门里的法兰盘只需几行，而等价的 <code data-page-node-id="xt9JZg0w9x7Iig1YM2Z2Dj" data-pnid-children="7Lkjv5EWTMFWGsycfozAJA">bpy</code> 脚本要处理对象模式、修改器栈与变换清理。</p>
+
+  <pre data-page-node-id="OmmRnQ9Kc9SkpbYoTzAogS"><code data-page-node-id="8x73eg6rTPyjc5BP9DP7P5" data-pnid-children="qufUuJjASah7G6Vx1E8Vp5">flange = box(4, 2, 0.4)
+  | mat("brushed_steel", color=(0.55,0.68,0.85), metallic=0.9, roughness=0.25)
+  | cut(cyl(0.5, 1))
+  | cut(cyl(0.25, 1), at=[(-1.4,-0.5,0), (-1.4,0.5,0),
+                           (1.4,-0.5,0),  (1.4,0.5,0)])
+section(flange, 0.0)</code></pre>
+
+  <div data-page-node-id="2XmxpgvWAAcJXIO5lkzPo2" class="tw"><table data-page-node-id="cbiNfFmANBs3pJN6F4xhMw">
+    <caption data-page-node-id="jom00Lwm6T64j9KalDKfCi">表 4 · 三个直接降低智能体出错率的机制</caption>
+    <thead data-page-node-id="Qq0FCPc8slvqJFuRaYj6sz"><tr data-page-node-id="bOImugMBGZOad5cIhTugIR"><th data-page-node-id="A8RsgQfsAGrfscUNH0eOp0">机制</th><th data-page-node-id="qshLCVv6RbJNx1g78UieqP">做法</th><th data-page-node-id="TYKuDFR6hFmE5LgAMi6pFn">消除了什么</th></tr></thead>
+    <tbody data-page-node-id="QCssymE5cDwYHhhhBEYZhM">
+      <tr data-page-node-id="2Ov56wFSdmKMt7wwN4jNi6"><td data-page-node-id="2xdGifwgAJhrVr2WA6Xt8R">语义选择器</td><td data-page-node-id="YEWMhTuDHwItSZBsJvedAL"><code data-page-node-id="dhfPFC0DEupJFyMOtJ85iJ" data-pnid-children="UQKPdIgACppj6529CkRfWc">vertical</code> / <code data-page-node-id="ZyiDvJXH9BX75lHc1mpjEj" data-pnid-children="1SsgTxH0GGhD1mMpeyZhvq">top_rim</code> / <code data-page-node-id="pVCGAcRGzd35br4yRI6E8e" data-pnid-children="qGfPuAmhNgIBqJhr5fPrRz">bottom_rim</code> / <code data-page-node-id="F8v1eM7IdiSKYFzEmWdnL7" data-pnid-children="fKYHU1RsX4BmlM0P9CQZO7">outer_rim</code> / <code data-page-node-id="wRbvllD1wzRIb9f79l13O8" data-pnid-children="XBEsX7Eby5T3VPwwxCLF16">top</code> / <code data-page-node-id="E6naCYaBuLCGKgQKBaiGQa" data-pnid-children="CZ5CQNlSlC9K7T8A7C95Jy">sides</code>，按含义动态解析</td><td data-page-node-id="m277nmdK5iZxjPnmhj1MAM">布尔或细分后整数索引重排导致的静默几何损坏</td></tr>
+      <tr data-page-node-id="orb0DMzTWm2b3JOdygGDDk"><td data-page-node-id="pb7dWC1qSGwB7j2fjKxRQf">Strict 布尔 + 事务</td><td data-page-node-id="W5opZQeJWsE9nrHr05up9G">提交前跑 <code data-page-node-id="FNfK2rmXos9Dlkk3TZBzbp" data-pnid-children="6HnzX8tJ94Eq1y3dq0zxDn">MeshInvariants</code>；非流形结果自动回滚</td><td data-page-node-id="tpZA96ar8OHKyI3mP673dX">失败布尔留下的半构建状态与损坏网格</td></tr>
+      <tr data-page-node-id="gadGKQvCRUolhAwN4slg8F"><td data-page-node-id="WnjjIFRHnNnpJYP0rx0lDF">紧凑观察通道</td><td data-page-node-id="8RVg8mZs5mINK6ozJkRAWz">每次 <code data-page-node-id="LCydUxfKehRzJGwCzU8twN" data-pnid-children="TLCISn8pp5TSsRJOxwDgRS">eval</code> 回传约 100 token 的空间 diff：WT / NM / genus / 体积 / 包围盒</td><td data-page-node-id="gh6Z0dJR8zotbEvN8STlPC">每一步都要渲染并解码图像才能验证的成本</td></tr>
+    </tbody>
+  </table></div>
+
+  <figure data-page-node-id="MhrHue1cSIko4NvNPZIJxl">
+    <div data-page-node-id="YobRjvWgwQNt30MnASwPVb" class="fig-box">
+      <svg data-page-node-id="TBv69JhUWhyd7VLBOzzbUq" viewBox="0 0 960 260" role="img" aria-label="Forma 事务求值状态机：解析、快照、执行、不变量门，通过输出 diff，失败自动回滚">
+        <defs data-page-node-id="kLwQOuvAy9hCMFgaJOM9t7">
+          <marker data-page-node-id="P8XAFBi5FGK1V0mGPeUYsT" id="arrow5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path data-page-node-id="brCJTag3sANKJFjMjx0FJG" d="M0,0 L10,5 L0,10 z" fill="#4A505A"></path>
+          </marker>
+        </defs>
+        <rect data-page-node-id="K3vpgoGko3zqpmJdyoikop" x="40" y="50" width="165" height="56" rx="6" fill="#E9F1F9" stroke="#2F6FB0"></rect>
+        <text data-page-node-id="0A4paJ5MO7ga3aRz8wzIa4" x="122" y="84" text-anchor="middle" font-size="13" fill="#1F5288">解析 + GBNF</text>
+        <line data-page-node-id="iLdZkEUacneJQ6pKWLu7kv" x1="208" y1="78" x2="256" y2="78" stroke="#4A505A" marker-end="url(#arrow5)"></line>
+        <rect data-page-node-id="tAc7qfc0eNvOHqB8R8x7XQ" x="263" y="50" width="165" height="56" rx="6" fill="#E9F1F9" stroke="#2F6FB0"></rect>
+        <text data-page-node-id="UsCe59wU02fq7jsSDtgR7m" x="345" y="84" text-anchor="middle" font-size="13" fill="#1F5288">O(1) Arc 快照</text>
+        <line data-page-node-id="fHchUWNuvSaH2OnsjlFxVf" x1="431" y1="78" x2="479" y2="78" stroke="#4A505A" marker-end="url(#arrow5)"></line>
+        <rect data-page-node-id="G0RNFXwBQoKXgt8v0LChyO" x="486" y="50" width="165" height="56" rx="6" fill="#E9F1F9" stroke="#2F6FB0"></rect>
+        <text data-page-node-id="g71Z3fQPBvIMt9cTJ97SUd" x="568" y="84" text-anchor="middle" font-size="13" fill="#1F5288">网格操作 / BVH CSG</text>
+        <line data-page-node-id="C2ynwq9Iyn8rll8gTXj7rQ" x1="654" y1="78" x2="702" y2="78" stroke="#4A505A" marker-end="url(#arrow5)"></line>
+        <rect data-page-node-id="kHyKwxrkFKtOZEs03fsVR7" x="709" y="50" width="191" height="56" rx="6" fill="#FBF1E4" stroke="#B45309"></rect>
+        <text data-page-node-id="KcG7I1YxDfdnC0cAPQP5fB" x="804" y="84" text-anchor="middle" font-size="13" fill="#8F3F06">MeshInvariants 门</text>
+
+        <path data-page-node-id="tVxD8kNJKPX7sJONcLaFOB" d="M804 106 L804 136 L580 136 L580 166" fill="none" stroke="#2E7D32" marker-end="url(#arrow5)"></path>
+        <text data-page-node-id="ADU8pSUpdKg3DqyeRxZ8zV" x="700" y="130" text-anchor="middle" font-size="12" fill="#1B5820">pass</text>
+        <rect data-page-node-id="kvmHgvjMXxq9bnm6Om8l9f" x="470" y="166" width="220" height="56" rx="6" fill="#EAF4EA" stroke="#2E7D32"></rect>
+        <text data-page-node-id="2TDEpQIXhPH1zCGqLZDRPQ" x="580" y="200" text-anchor="middle" font-size="13" fill="#1B5820">输出 ~100 tok diff</text>
+
+        <path data-page-node-id="Ig1ddIPSWg4DcBLPvQhSNr" d="M900 106 L900 166" fill="none" stroke="#B3261E" marker-end="url(#arrow5)"></path>
+        <text data-page-node-id="CT07w3e6XbcuYyfQIdK5Q4" x="918" y="139" text-anchor="start" font-size="12" fill="#8E1C16">fail</text>
+        <rect data-page-node-id="AIOkO32zcfvz6UfQ2L4o85" x="734" y="166" width="166" height="56" rx="6" fill="#FBEAE8" stroke="#B3261E"></rect>
+        <text data-page-node-id="SjsWSCGQhdnsN7K1hXlQPh" x="817" y="200" text-anchor="middle" font-size="13" fill="#8E1C16">自动回滚快照</text>
+      </svg>
+    </div>
+    <figcaption data-page-node-id="7ugy8CbBu7414dBzWQo5AT"><b data-page-node-id="yUfOuHKKTHtmFnw4XaaOBY">图 3 · 事务求值状态机。</b>严格模式下任何错误或非流形结果都会回滚；<code data-page-node-id="0f1ApBdFsqvVZ01ZMVEbLG" data-pnid-children="HVrK8DMGtgxHEE5uLFU3MN">tx</code> 工具另提供 checkpoint / rollback / undo / reset。来源：<span data-page-node-id="yP8IUoEHch1SeZ7y04hrTe" class="src">docs/explanation/architecture.md，2026-12</span></figcaption>
+  </figure>
+
+  <p data-page-node-id="UGIZnfNlSCeHKhbXoJNqxW">写时复制之所以能是 O(1)，是因为每个命名零件都放在 <code data-page-node-id="3R6jwmwgmwoi60Cyx0qguh" data-pnid-children="gDrX773Ux8kV1zjDM8ziSA">BTreeMap&lt;String, Arc&lt;PolyMesh&gt;&gt;</code> 里：快照只克隆智能指针，未改动零件的网格缓冲在多份快照间共享。不变量检查用单遍半边排序与 Union-Find 分量分析，一次性覆盖封闭性、非流形边数、边界边、绕序一致性、有限顶点、退化面、有符号体积、表面积与紧致度<span data-page-node-id="Y7KxnMIQ5agBmThQ3TZN7X" class="src">[一手：同上]</span>。</p>
+
+  <div data-page-node-id="FQBIItGsfPUM6FOfBLVR9b" class="verdict">
+    <h4 data-page-node-id="UJBKjf7zgDMlKKp88GWSPx">本章判断</h4>
+    <p data-page-node-id="XEHyg7rCPxpNz760r2Hi14">这套语言与反馈机制的本质，是把「模型写代码」变成「模型写一个可回滚的事务，并立刻读到机器可判定的几何事实」。它优化的不是建模能力上限，而是智能体循环的失败恢复速度——这也解释了为什么收益主要集中在 Pass@3。</p>
+  </div>
+</section>
+
+<section data-page-node-id="NFtCz9CbbASZNAJJc0FsEC" id="s06" data-nav="证据与反证据">
+  <h2 data-page-node-id="ZrJfeksNivkcHcCdNBTW6M"><span data-page-node-id="OXkpXpGnvFZez7yTsLbHV9" class="num">06</span>证据与反证据</h2>
+  <p data-page-node-id="fjhU1ttGyESjSBaDiMT2Fs" class="sub">把作者自测、第三方实测与本研究推论分开看，结论才站得住。</p>
+
+  <figure data-page-node-id="Paf9zAhOldCLe7ZHqdVYMa">
+    <div data-page-node-id="TaLPJYAB3yF2FYUdPjelV4" class="fig-box">
+      <svg data-page-node-id="zqVmoe6VSBZqK5MBbR1R8g" viewBox="0 0 960 320" role="img" aria-label="五个代表性模型的 completion token 缩减倍数横向条形图">
+        <line data-page-node-id="bDM3TrMAuvRaGGhTbFUCPV" x1="200" y1="258" x2="200" y2="268" stroke="#4A505A"></line>
+        <line data-page-node-id="qXsrkEgcjBLJAgIdzBYXuQ" x1="420" y1="258" x2="420" y2="268" stroke="#4A505A"></line>
+        <line data-page-node-id="VjBBsP3JrwmpQjrYPok5so" x1="640" y1="258" x2="640" y2="268" stroke="#4A505A"></line>
+        <line data-page-node-id="u1IfNm3sOOrZi964yjE3t6" x1="860" y1="258" x2="860" y2="268" stroke="#4A505A"></line>
+
+        <text data-page-node-id="K6VqVSkBsLvPjVlidAcJt0" x="188" y="76" text-anchor="end" font-size="13" fill="#16181D">claude-opus-5.5</text>
+        <rect data-page-node-id="peGWaepptZwdINjLtIg607" x="200" y="60" width="562" height="22" rx="3" fill="#2F6FB0"></rect>
+        <text data-page-node-id="cvJaXocDBRB8RIrMdhq6qv" x="770" y="76" text-anchor="start" font-size="12" fill="#4A505A">12.77×</text>
+
+        <text data-page-node-id="6SqA1LCDTopqXpaBwPyYHd" x="188" y="118" text-anchor="end" font-size="13" fill="#16181D">hy4-flash (none)</text>
+        <rect data-page-node-id="d3uFULkkjFmxay5r3Tb5JC" x="200" y="102" width="617" height="22" rx="3" fill="#2F6FB0"></rect>
+        <text data-page-node-id="AuBODuoZtIlmxloaqZm0AI" x="825" y="118" text-anchor="start" font-size="12" fill="#4A505A">14.03×</text>
+
+        <text data-page-node-id="zaN8MudoWnDFDIbWcUhnHW" x="188" y="160" text-anchor="end" font-size="13" fill="#16181D">gpt-6.2-astra</text>
+        <rect data-page-node-id="RsTPG2jtR8pZuGLS4cAUEs" x="200" y="144" width="268" height="22" rx="3" fill="#0F766E"></rect>
+        <text data-page-node-id="GtH7Gss7WTeF4GyGJEM89V" x="476" y="160" text-anchor="start" font-size="12" fill="#4A505A">6.09×</text>
+
+        <text data-page-node-id="53WXino0EaPEFFs3W7CQW3" x="188" y="202" text-anchor="end" font-size="13" fill="#16181D">gemini-4-hydrogen</text>
+        <rect data-page-node-id="moCaAzx7fc12CpMAhsgQ8O" x="200" y="186" width="160" height="22" rx="3" fill="#0F766E"></rect>
+        <text data-page-node-id="FfCGYDYlES8ZBVk9pquG5s" x="368" y="202" text-anchor="start" font-size="12" fill="#4A505A">3.64×</text>
+
+        <text data-page-node-id="GRQklhUSRDTH9GEUG0EgCZ" x="188" y="244" text-anchor="end" font-size="13" fill="#16181D">claude-haiku-5.5</text>
+        <rect data-page-node-id="n4NBixh9mjhhYVt6Ay7G3J" x="200" y="228" width="134" height="22" rx="3" fill="#0F766E"></rect>
+        <text data-page-node-id="H3554d6WrE0ziQK00HihpX" x="342" y="244" text-anchor="start" font-size="12" fill="#4A505A">3.05×</text>
+
+        <line data-page-node-id="pveBa2AgNiHpjoA7MGgOne" x1="200" y1="266" x2="860" y2="266" stroke="#4A505A"></line>
+        <text data-page-node-id="otWCJodVt0a4TZBJHZkgLK" x="200" y="286" text-anchor="middle" font-size="11" fill="#4A505A">0</text>
+        <text data-page-node-id="qVWGv9q0zBZnyaPMvAsM4s" x="420" y="286" text-anchor="middle" font-size="11" fill="#4A505A">5</text>
+        <text data-page-node-id="3s2bpiWn0SqsrEJWnwSK9L" x="640" y="286" text-anchor="middle" font-size="11" fill="#4A505A">10</text>
+        <text data-page-node-id="Hhk2BBzIwMDdPGfj4Z1r2S" x="860" y="286" text-anchor="middle" font-size="11" fill="#4A505A">15× 缩减</text>
+        <text data-page-node-id="L5YYeCESfJmXeo89FrlRNY" x="40" y="309" font-size="11" fill="#4A505A">横轴：completion token 缩减倍数；条长按 value ÷ 15 × 660 换算</text>
+      </svg>
+    </div>
+    <figcaption data-page-node-id="LfoFe62aawP5KfblC3VHHs"><b data-page-node-id="uo5qCbalJnAMPFsgrB44YH">图 4 · 代表性模型的 token 缩减倍数。</b>聚合值为 3.49×（294,661 → 84,551）。来源：<span data-page-node-id="jrpcWkaF1JkxDeEe9cT1bE" class="src">Forma README / EXTENDED_BENCHMARK_REPORT，2026-12，作者自测 [一手但未独立复现]</span></figcaption>
+  </figure>
+
+  <div data-page-node-id="B0RYCCgpdguatsDg1waDKG" class="tw"><table data-page-node-id="K9XIAra7ctcLNIN7ILnEXk">
+    <caption data-page-node-id="HBJDnYkKoD7ro1jWpg5Mwd">表 5 · 分层证据表</caption>
+    <thead data-page-node-id="W4xkeQwrfaAyuirSfVgrCf"><tr data-page-node-id="iMtd1tht5cXGqgAV6YQ3pp"><th data-page-node-id="3stfutDclnKFY3xuFA5H8Y">证据</th><th data-page-node-id="2QvfP5R9OKxPfjGd2xgoBn">数值 / 结论</th><th data-page-node-id="T7jKHiPZvOPmM9vUzC7T2b">强度</th><th data-page-node-id="fQLYUvbOqtGMqypmkfUere">读取方式</th></tr></thead>
+    <tbody data-page-node-id="DlB1yzpYnQDRrKdoqurLvs">
+      <tr data-page-node-id="4cYm07WS6Zw8SVy7VzU1WH"><td data-page-node-id="y1Q8fFI2J4s52UZhU6M0QH">冷启动 + GLB 导出</td><td data-page-node-id="ISbnTNPA4djh5OwRdDfQ2J">1,306.8 ms（Blender 5.3 bpy） vs 15.3–16.9 ms（Forma）</td><td data-page-node-id="lq1LbCgkX7SaEH81SUoY0T">作者自测</td><td data-page-node-id="UdWHGj3NieMNLeWm0mUxxM">原生构建，8 模型套件；批次法兰 3.9 ms</td></tr>
+      <tr data-page-node-id="NHAGkHGGw7NxNd3lQ7VeZQ"><td data-page-node-id="AWJmo28IDqZYWUMRCh6l7z">安装体积</td><td data-page-node-id="wr7mG4ucZSD4WXa4Hn4VsY">953 MB vs 约 1.7–1.8 MB 原生 / 0.8–0.99 MB WASM / 1.3 MB musl 静态</td><td data-page-node-id="NvJHQw7QJQYZ2u9CfuLuNG">作者自测</td><td data-page-node-id="lcM5EXq07G3y95FKH8ABVt">发布推文曾说 1.1 MB，GitHub 简介写 1.2 MB，README 写 1.7 MB</td></tr>
+      <tr data-page-node-id="9miDpFpZqxhxwqkWdhBDy0"><td data-page-node-id="GddgH2Sev2QrT1oZSHyyZs">峰值内存</td><td data-page-node-id="dcvFypAHFkCocRSbeAGbp2">223 MB vs 6.1–13.5 MB</td><td data-page-node-id="DzdknfAZF1pbFtONT5yHpP">作者自测</td><td data-page-node-id="mSJ9Hn4L2YAOeZqTo3G43L">macOS 6.1 MB / Linux 13.5 MB</td></tr>
+      <tr data-page-node-id="LgH5m1UPY1eJzxDRZ3Vdqv"><td data-page-node-id="PDdnjD5ST7Q9mbx5tlXHbt">Pass@1 / Pass@3</td><td data-page-node-id="d9kkHj7GHmtCb0XM0f2fzg">55.2% / 79.1% vs 67.2% / 95.5%（67 组配对试验）</td><td data-page-node-id="cnYymwqDdalupQcoIElSHa">作者自测</td><td data-page-node-id="YKAKpgmRHLUBERTAFEDnTD">6 个精确尺寸任务，12 模型，9 个实验室，最多 3 轮</td></tr>
+      <tr data-page-node-id="IDRMziRLD34cvvVHQoAlXN"><td data-page-node-id="ZkXqs5JOzVICLVa4xjBF2X">平均体积 IoU</td><td data-page-node-id="icAPnL8NdrJLD0SEM6uRaR">0.768 vs 0.944；12 任务套件 0.8421 vs 0.9814</td><td data-page-node-id="qpSYcHGTTI5y3n7vT7KBDf">作者自测</td><td data-page-node-id="FFOXFLGPCv0ZLGl2oEV5p2">trimesh + scipy：Chamfer、Hausdorff-99、GWN IoU、水密性、16 层切片</td></tr>
+      <tr data-page-node-id="sU8dyGbXCzS91wWHmbMZpD"><td data-page-node-id="bLg4T1jT8VFZi9FxlAI8Ln">第三方沙箱实测</td><td data-page-node-id="fDZs5KQgaxOiNbQL3lQVmB">npm/WASM 路径：法兰 85.7 ms、六角螺母 32.6 ms、带柄杯 107.1 ms；GLB magic bytes 正确；MCP <code data-page-node-id="YAkHygte9sjlEkODKZ977j" data-pnid-children="NPXDDtBuLuwEzsS7PGR1VI">tools/list</code> 返回 4 个工具</td><td data-page-node-id="m2yV4JybhwehPTG7wTipsw">第三方实测</td><td data-page-node-id="DtNPWwqLoDBZ0xRRxjjvJW">2026-12-03，Node 24，<code data-page-node-id="waf53Q6nmOuzO2XyxxwdFQ" data-pnid-children="Wej1jdjk0td91xozOL4Gvb">forma-3d@0.4.2</code>；未跑原生构建、未复现 12 模型基准</td></tr>
+      <tr data-page-node-id="dftPRFey5aHTmc7g8WWuyU"><td data-page-node-id="HsvXzsCQwggwVKsHBE06j4">确定性 / 模糊测试</td><td data-page-node-id="65ktxgNnOkA8D7f5CeUeL4">11,000 次操作 2.46 s（0.22 ms/op），0 panic、0 NaN、字节级一致的 GLB</td><td data-page-node-id="6ggC7UjrGjDEI9byT8T4CI">作者自测</td><td data-page-node-id="efMvhryNibp9HNky9zxBNE">README 声称，未在第三方复现</td></tr>
+      <tr data-page-node-id="EHxWAMrBcZ7lvJmlLBqKDF"><td data-page-node-id="ntHnKGlYo1NPrGIXdtixB6">收益来自弱模型与低推理档</td><td data-page-node-id="WzGxcBExUK2JHisFvCOOYq"><code data-page-node-id="HRnVilxPtITdXKwsK0KF4T" data-pnid-children="wwELf50mpMOATFVOfraYWH">none</code> 推理下成本 8.57× 更低（$0.100 → $0.012）；<code data-page-node-id="Yg6bxEQM5lQBIuBT54IAn8" data-pnid-children="g0gVySy0bI3NGBlsA2iitN">high</code> 下 3.95× 更低</td><td data-page-node-id="XIraoGcEzVsBoeHQOjcRcJ">作者自测 + 本研究推论</td><td data-page-node-id="u1evi9ZRK0T0ZlbC90Gf9w">低推理时 Forma 91.7% vs bpy 83.3% Pass@3；强模型两边都大多通过</td></tr>
+    </tbody>
+  </table></div>
+
+  <div data-page-node-id="ljfa9q67GQFnEMvuk9HEz5" class="grid2">
+    <div data-page-node-id="m3pIFgSqsXP6bX83eVL37b" class="card green">
+      <h3 data-page-node-id="aoFTMGJ7BPmNYvMmoLMqpF">支持性证据</h3>
+      <p data-page-node-id="KHGoGFW7PGgvv146RQJQYe">12 个模型全部取得更高或相等的 IoU，且 completion token 降低 1.94×–15.47×，零微调。v0.2 修复环保持倒角后，4 个复测模型达到 24/24 Pass@2。</p>
+    </div>
+    <div data-page-node-id="Pr8bxLbqTKhqXCDpRuKLsD" class="card red">
+      <h3 data-page-node-id="7qO6MbXmfx4AA6FADOvusi">反证据（必须同列）</h3>
+      <p data-page-node-id="XAi1djcLSZBfKFAun4FInz">glm-5.4 首次通过 3/6 对 bpy 的 5/6；grok-4.7 为 4/6 对 5/6；haiku 低推理为 3/6 对 4/6。<code data-page-node-id="THCJl66BY12w0JzMgtMFV8" data-pnid-children="Rb1aT1lFx6Pa5pEOXdkxLU">mistral-large-4-0</code> 只完成 1 个配对任务，其 15.47× 数字只有单个样本支撑。</p>
+    </div>
+  </div>
+
+  <div data-page-node-id="h3KuUFxP7FRCokV3RNn3rz" class="verdict">
+    <h4 data-page-node-id="9shqcN5lxECoRJKTPYWAY3">本章判断</h4>
+    <p data-page-node-id="UrWePrq4KeFTkLhvHWwyWh">可信的部分是「这套循环在真实沙箱里跑得通、极快、产物是合法 GLB」；尚不可信的部分是「3.49× / 77× / 95.5%」的普适性。它们来自 6 个由作者挑选的简单机械件、单一 Blender 版本、且没有任何外部复现。把数字当成方向性证据，而不是采购依据。</p>
+  </div>
+</section>
+
+<section data-page-node-id="BcSFmG6MXcmAufjazLNE2r" id="s07" data-nav="对比与选型">
+  <h2 data-page-node-id="mwPsSgo4lu2ErqGTBAzJUW"><span data-page-node-id="L1LrKs2IbcEZxIH3khlfSu" class="num">07</span>对比与选型</h2>
+  <p data-page-node-id="eccI0ZAkx7w4qYdTq2Ac8d" class="sub">不要问「哪个更强」，要问「Rust 应该放在哪一层」。</p>
+
+  <figure data-page-node-id="mbXPSOqwGl6GDQ4zmLl9J8">
+    <div data-page-node-id="qYEdD9IG3DHF99s3ucL2Ue" class="fig-box">
+      <svg data-page-node-id="Pcw9J7JBwDIsPUYL3uAKKF" viewBox="0 0 960 320" role="img" aria-label="选型决策树：按任务类型选择四条 Rust 与 Blender 路线之一">
+        <rect data-page-node-id="EzRgdj3RkT6EdZZSE4iK7S" x="350" y="34" width="260" height="52" rx="8" fill="#FBF1E4" stroke="#B45309"></rect>
+        <text data-page-node-id="IRlyHQFeeErTTGiNzwcyJv" x="480" y="66" text-anchor="middle" font-size="15" font-weight="600" fill="#8F3F06">你的任务产出是什么？</text>
+
+        <path data-page-node-id="pGBAFndnMyTzfwF8G291E8" d="M480 86 L480 130" fill="none" stroke="#E3DFD6"></path>
+        <path data-page-node-id="nGSt5mqSHnLRPxdbLc0BWi" d="M135 130 L825 130" fill="none" stroke="#E3DFD6"></path>
+        <path data-page-node-id="b4lNEq23gNnWf9IePz7b0y" d="M135 130 L135 200" fill="none" stroke="#E3DFD6"></path>
+        <path data-page-node-id="ewISlTG2xH0r3Rc1USFWyi" d="M365 130 L365 200" fill="none" stroke="#E3DFD6"></path>
+        <path data-page-node-id="P2wlg6EGwfSAtE7UhRFeWy" d="M595 130 L595 200" fill="none" stroke="#E3DFD6"></path>
+        <path data-page-node-id="Ffr0pctGbEsgwU34RxHSQ3" d="M825 130 L825 200" fill="none" stroke="#E3DFD6"></path>
+
+        <rect data-page-node-id="Q7Hl81eEhJjYeEeObzflmc" x="40" y="200" width="190" height="74" rx="7" fill="#EAF4EA" stroke="#2E7D32"></rect>
+        <text data-page-node-id="vgA6ANozhXwrwBKMIcisau" x="135" y="224" text-anchor="middle" font-size="11" fill="#4A505A">精确尺寸 / 无人值守</text>
+        <text data-page-node-id="KTRY1GmXMWTD86SbQ28n9I" x="135" y="250" text-anchor="middle" font-size="13" font-weight="600" fill="#1B5820">选 Forma</text>
+        <text data-page-node-id="HxXLivmVGKaV4e9bzfwh6V" x="135" y="268" text-anchor="middle" font-size="11" fill="#4A505A">渲染预览兜底</text>
+
+        <rect data-page-node-id="aXqUhIvJOFe4QM3W9G8EJX" x="270" y="200" width="190" height="74" rx="7" fill="#E9F1F9" stroke="#2F6FB0"></rect>
+        <text data-page-node-id="Ap1AnE6TbinXIJJTvjoCnD" x="365" y="224" text-anchor="middle" font-size="11" fill="#4A505A">已有 Blender 工作流</text>
+        <text data-page-node-id="jPNpKaeUqLmKDqzKSQv9GT" x="365" y="250" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">选 blender_mcp</text>
+        <text data-page-node-id="7QMVhPSqhZ9NKGjEbTzSZV" x="365" y="268" text-anchor="middle" font-size="11" fill="#4A505A">Rust 只做传输层</text>
+
+        <rect data-page-node-id="xVFFFPtrJTRAE5pFRQCxgh" x="500" y="200" width="190" height="74" rx="7" fill="#E6F2F1" stroke="#0F766E"></rect>
+        <text data-page-node-id="fAnVJCcaOfCPGtDnfzWuav" x="595" y="224" text-anchor="middle" font-size="11" fill="#4A505A">Cycles 真实材质</text>
+        <text data-page-node-id="oDjkcNXjY1ZeGQoWiVxHkl" x="595" y="250" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">选 primase-blender</text>
+        <text data-page-node-id="F2sIeKLoF5ltzXjEds67Ke" x="595" y="268" text-anchor="middle" font-size="11" fill="#4A505A">AOV 可比对校验</text>
+
+        <rect data-page-node-id="G8p2ioIFdhh9SQgApvbAIl" x="730" y="200" width="190" height="74" rx="7" fill="#FBF1E4" stroke="#B45309"></rect>
+        <text data-page-node-id="wMyhHgm1TyAyXokAFqgBa0" x="825" y="224" text-anchor="middle" font-size="11" fill="#4A505A">有机资产 / 概念模型</text>
+        <text data-page-node-id="wLYKgMQ3MUrNyElgCgArTm" x="825" y="250" text-anchor="middle" font-size="13" font-weight="600" fill="#8F3F06">别用 Forma</text>
+        <text data-page-node-id="OpsEhfCIvMluVOGNGkMEZC" x="825" y="268" text-anchor="middle" font-size="11" fill="#4A505A">托管生成器更合适</text>
+
+        <text data-page-node-id="bXlDKqWXnQhMDmEVCIgw0s" x="480" y="307" text-anchor="middle" font-size="11" fill="#4A505A">四条叶子互斥；判断依据是「几何真值由谁产生」，而不是「谁更快」</text>
+      </svg>
+    </div>
+    <figcaption data-page-node-id="kxSgQdIDL7RIDyyxeJ3vGv"><b data-page-node-id="hpFpL8eXByuWzqPultRVJp">图 5 · 选型决策树。</b>分支为本研究基于项目能力边界的归纳<span data-page-node-id="VCpGoStqn4hyn3B1ho0Y7q" class="src">[建模]</span>；能力边界来源：各项目 README，2026-11 至 2026-12。</figcaption>
+  </figure>
+
+  <div data-page-node-id="VbwCjIcClqmZJjO27txFEZ" class="tw"><table data-page-node-id="3SnPvn4HkgC8NqTduMXjCv">
+    <caption data-page-node-id="zONapqq1lkgdXapZziJaDG">表 6 · 四种方案的工程权衡</caption>
+    <thead data-page-node-id="FaZhUPLbtk51qvEtqIB9is"><tr data-page-node-id="JdMQkn94XcjODPOejs5k1Y"><th data-page-node-id="MUieDaM3LxfkC6A5lupvlw">方案</th><th data-page-node-id="YJz9QWpu4qVmx7RoDcXAgE">几何真值</th><th data-page-node-id="Q5moCadkuve30kVZTuMF6z">首次通过率</th><th data-page-node-id="UXU83Y6Arl4fZFhXWxjDsj">重试成本</th><th data-page-node-id="XGvu7ymzSsCOcVvaHVyC0R">部署</th><th data-page-node-id="6HiqsVTcUBICVmq4DGdaSk">主要陷阱</th></tr></thead>
+    <tbody data-page-node-id="0TZb7tEvDZ9oKXLJztATAl">
+      <tr data-page-node-id="PnzQHSkUxx1xROzBqR2ybo"><td data-page-node-id="j5JyDD2HEeVK9GFODoy1AY">Forma</td><td data-page-node-id="8sqMwd5FqrTHkz4MTSDczh">内核不变量（WT=ok, NM=0）</td><td data-page-node-id="tnQmrISy7mI9ciTvsmd2vB">67.2%（作者测）</td><td data-page-node-id="6oAcaH01LymsMdpU5Nvptl">低，反馈约 100 token</td><td data-page-node-id="ORnZCWGwy8hkvvO0lIx2dX">1.7 MB / 0.8 MB WASM，无 GPU</td><td data-page-node-id="xImd7k0PLocgMAka2lZEZ8">拓扑正确 ≠ 语义正确</td></tr>
+      <tr data-page-node-id="YaevAsordVswZUSgDezKTN"><td data-page-node-id="EIfA1kisadOwvAfGUyJnCI">Headless Blender + bpy</td><td data-page-node-id="Wf0CPVCia7hbxB5foNINsE">Blender 修改器栈</td><td data-page-node-id="4AS4yRriEEOeoIrcttAwUk">55.2%（作者测）</td><td data-page-node-id="bbYXGzpvFZ81adWKv92IBf">高，脚本冗长且失败静默</td><td data-page-node-id="ZrCJxV1ZpGiptnWP5ut9bx">953 MB</td><td data-page-node-id="SGX4V7hfrwHHvRmJK0jyn6">整数索引脆弱、体积大</td></tr>
+      <tr data-page-node-id="8zbA6vLWHGPYWeEGHCR56f"><td data-page-node-id="wCQNjRRGmMe45DmNmtA2qD">OpenCascade 类 CAD 内核</td><td data-page-node-id="FZ9YUpA3lx4TFSDLp0qsPX">精确 B-rep / NURBS</td><td data-page-node-id="bHHGE8TbQ7deGQubkQPF8F">无可比数据</td><td data-page-node-id="v7YqLGXnTU3s1HRGym51Y8">取决于封装</td><td data-page-node-id="ZWDodfPlAJ71tUonnKPWDp">重型 C++ 依赖</td><td data-page-node-id="jyovLSiKFVIBc4LwWQTG4b">本研究的对比未覆盖，可能缩小差距</td></tr>
+      <tr data-page-node-id="ZxBeDjCv1PgIbNbqhOXlGD"><td data-page-node-id="udFXU89FAiN7YjhCkM3zIV">托管文本/图像转 3D</td><td data-page-node-id="B1zssLsxoUJO2z4jp6sEvz">模型输出，无拓扑保证</td><td data-page-node-id="HEEZfjl3XY3zqrtJXipcUa">无可比数据</td><td data-page-node-id="PgiCzBOFuaE5DZIAfD0Xm4">API 调用成本</td><td data-page-node-id="nMuchUet8khFXLgKpD2Zyj">零本地部署</td><td data-page-node-id="5qVvPUao9zdMEbVGL20ZSH">不保证尺寸精度与水密性</td></tr>
+    </tbody>
+  </table></div>
+
+  <div data-page-node-id="H128oYDpRiqY3XM4ls9yFs" class="verdict">
+    <h4 data-page-node-id="2dFV2RXPJbVediI5mkU3Dz">本章判断</h4>
+    <p data-page-node-id="6hdA2GD99nqRatIwQF9Kfn">选型的关键变量是「谁产生几何真值」。要让智能体在无人工监督下自检，用 Forma；要保留已有 Blender 资产与节点工作流，用 Rust 做传输增强；要精确 CAD 曲面或完整 DCC 能力，两者都不够。</p>
+  </div>
+</section>
+
+<section data-page-node-id="Q6X6IOZHQ82O40w3Fniz2l" id="s08" data-nav="局限与风险">
+  <h2 data-page-node-id="QxIvwJHu99T45wZBWj78lg"><span data-page-node-id="UmrrHxvIrsqzErhM3Tbonw" class="num">08</span>局限与风险</h2>
+  <p data-page-node-id="EEOHoaRUZ9hAwIDKjhIQKA" class="sub">这是全篇最该读的一章：哪些结论不能外推。</p>
+
+  <div data-page-node-id="LST23x6l6OJVfqWE5AkJvp" class="tw"><table data-page-node-id="AWL2okVj5hLE4yq9LC6DTg">
+    <caption data-page-node-id="CuJJbsT7d5hKy4xsgbf64X">表 7 · 风险清单（含证据与影响）</caption>
+    <thead data-page-node-id="ht9vT9cpfYdimV4rr220Qi"><tr data-page-node-id="gAHmHYjcj7CbvtuMHvdpnS"><th data-page-node-id="NT4rYQqYzpiACC9eKlndlw">风险</th><th data-page-node-id="6J2Eo6Zhj6M1Ac1DHWlhwc">证据</th><th data-page-node-id="C30vrkVdOCT1rf8yK0DUqf">影响</th><th data-page-node-id="wHRiesEwx9HmF7IAoMsOMM">缓解</th></tr></thead>
+    <tbody data-page-node-id="NnT3dg7MJMavlquJNAEAgC">
+      <tr data-page-node-id="VDd8EdKNPzYrA4EO539Cfs"><td data-page-node-id="gXvmPLxAWpJQr93pZDvSrm">拓扑严格 ≠ 语义正确</td><td data-page-node-id="52PcF8cuADbIp6jtJNt42A">第三方实测中放错位置的杯柄通过全部 <code data-page-node-id="9eEyEcn3bWuNvTxVTyfsl0" data-pnid-children="y0neYXl3tDKnrDJ0kPoh8W">WT=ok NM=0</code> 检查</td><td data-page-node-id="Giuh3mteScUbU7OIXtCK6R">产物合法但不符合设计意图，自检无法发现</td><td data-page-node-id="l9y9d1N9EOuOGqXXee3hIA">始终生成四视图 PNG 并目视核对；加入自己的尺寸断言</td></tr>
+      <tr data-page-node-id="CZ9LrDxdALOeBGi45R8b6L"><td data-page-node-id="cJQIrH9NKnO4P2OkgzyUz7">基准由作者自测</td><td data-page-node-id="QhpqI1oGrnDmjM6GTaRESL">6 个简单机械件、单一 Blender 5.3.0、12 模型、无外部复现</td><td data-page-node-id="XH2QKTEvBzAa3wXWaCmOkq">3.49× / 77× / 95.5% 不具普适性</td><td data-page-node-id="kHp1o4lowKFUAUXzFtCSiP">用自己任务做 A/B；仓库有 <code data-page-node-id="mhPpttu5JSatCSrSLKoM1M" data-pnid-children="UwFAWzhRbsjSe8zeEmZ1rV">bench/</code> 可复跑</td></tr>
+      <tr data-page-node-id="0WFyRPXrvBQCpi4cf68Fds"><td data-page-node-id="RBcPbppeaVNsBPA7v6KJcv">Pass@1 优势被 Pass@3 掩盖</td><td data-page-node-id="Fcmf4uABxoDlhMWrgMEQaQ">55.2%→67.2%（+12pp） vs 79.1%→95.5%（+16.4pp）；glm-5.4 / grok-4.7 首次通过率更低</td><td data-page-node-id="svymE5qzLDcU1SpvK0uJk5">一次成功率未显著改善，成本省在重试</td><td data-page-node-id="haN50mo9HNIOODV9tHQMB2">按「总轮数 × token」而非单次成功率评估</td></tr>
+      <tr data-page-node-id="5ZpzjjwBZBfxJ2Mg3zCFw1"><td data-page-node-id="6HROZOHXNYpBCeyigDSLpq">样本过薄的单元格</td><td data-page-node-id="EzOFquWTiYuINLt4gFG7GB"><code data-page-node-id="VPCewGUTPc2AF396U4hBBx" data-pnid-children="lkFdtw9HSbUXUqknhLDvTf">mistral-large-4-0</code> 因 HTTP 400 只完成 1 个配对任务</td><td data-page-node-id="3SW9AmHZZB2J22B1LaBV1r">15.47× 这个数字没有统计意义</td><td data-page-node-id="iG0mbpGR8CFMAk86oj0jIs">忽略该行，看聚合值</td></tr>
+      <tr data-page-node-id="osFtLO6GzSSi0djMs7A4xH"><td data-page-node-id="sJ3wIFJEiZZ3kRhzklECRl">项目极新、数字漂移</td><td data-page-node-id="dpVwQCDNbtazziZBkvJ1JT">2026-12-02 建库；体积出现 1.1 / 1.2 / 1.7 MB 三种说法；token 预算出现 723 / 789 / 900 三种说法</td><td data-page-node-id="JoYwldPyGfjX7ozbVHVEVk">文档与二进制版本可能不匹配</td><td data-page-node-id="VTyqHKqAsdYZwGYZKOZPEu">锁定版本，按实际二进制复核</td></tr>
+      <tr data-page-node-id="BI6t3N0kSFUC3Pos1WAqIK"><td data-page-node-id="9DxYTQCPoowuilTgrAImFq">能力边界窄</td><td data-page-node-id="X5hoJICSaeAQvtSEkiNVW8">无动画、雕刻、物理渲染；STEP 仅有平面分面实体，无解析圆柱与 NURBS；<code data-page-node-id="Vg89LEgykRwWrGXiWuehgF" data-pnid-children="krmGjeAM4LaF7cDFDVP06u">.blend</code> 需可选桥</td><td data-page-node-id="9scAW2BKmhGIlXtzyOELyM">不能替代完整 DCC 或参数化 CAD</td><td data-page-node-id="eJ6boU1Xek4OIuLlNuFteK">把它定位为零件生成器，不做场景终稿</td></tr>
+      <tr data-page-node-id="lLJOE3L9feropssbpQRggO"><td data-page-node-id="DjxYYvN0cJHSKxG0yvebrX">许可证</td><td data-page-node-id="CX8ewTgAuG8Ql2vbDl5Mnw">GPL-3.0-or-later</td><td data-page-node-id="qeueUIGDYsWovUN1ARozkr">作为独立工具调用与链接进闭源产品的法律后果不同</td><td data-page-node-id="lA6CA5dCYO9KUq8COfs1XP">商业嵌入前做法务评估</td></tr>
+      <tr data-page-node-id="EXEFjcNFM24vyC3WGguODs"><td data-page-node-id="GwCwAQd3JeOFEvtZ5lh0zk">供应链</td><td data-page-node-id="PLRpGYHFsf32YZj3HR4Ojt">推荐入口是 <code data-page-node-id="EgjCuJzoYHUVSI5gRT9STJ" data-pnid-children="LLMfn3ROfmZ1NAOp0sYGT0">npx -y -p forma-3d forma-3d-mcp</code>，以智能体权限执行 npm 代码</td><td data-page-node-id="f9KSLPUwGqpDt1ZwS1BuS4">在持有凭据的机器上运行存在风险</td><td data-page-node-id="7ed0M4c8bvgBPGk0kQ6uaU">固定版本号、审阅源码，或在隔离沙箱运行</td></tr>
+    </tbody>
+  </table></div>
+
+  <div data-page-node-id="TK4N5veVqsC6klvun7oowp" class="card amber">
+    <h3 data-page-node-id="WBCotvMWSe9pTp9Lf1PrpN">文档自身的一处矛盾（值得单独记录）</h3>
+    <p data-page-node-id="h5hcM2xPzqF3JQMN3Ei1Yh">版本间数字不一致不是笔误那么简单：<code data-page-node-id="j5k7nsr8B9vihubTOTKxLR" data-pnid-children="9skynjJir2AqwvgzWmzUsK">docs/explanation/architecture.md</code> 与 <code data-page-node-id="c3OHEuvvFcgotoLGYwgi1n" data-pnid-children="BSdexHC3LTe3KVgvAVGF1v">why-forma.md</code> 写 MCP schema <b data-page-node-id="ZcogGGwSlqNLL4f0K4bZKz">723 o200k tokens</b>、并要求「严格 &lt;800」；<code data-page-node-id="SgD2xEFFvhx4osTAd9KGmF" data-pnid-children="v1matiEhjgbfwZqvt3ojqV">AGENTS.md</code> 与 README 表格写 <b data-page-node-id="bSAl7jBATHRMYvmethSYBZ">900 tokens</b>（含 485-token 语言规范）；两篇第三方文章记录的是 <b data-page-node-id="CWvZcZzESFAPMDpEKlXKQp">789 tokens</b>。冷启动也有 15.3 ms 与 16.9 ms 两个版本。合理解读是版本迭代带来的变化，但引用时必须带版本与日期。</p>
+  </div>
+
+  <div data-page-node-id="gCY8E8G1JbLrFnEGGFLcNr" class="callout">
+    <p data-page-node-id="ZkpkygmUBVDPC7JRdQbEOP"><b data-page-node-id="fEkg8POnU9QscNhfLBGmtp">反证据同样要列出：</b>在推理强度 <code data-page-node-id="zWqHY12BcEOE2HSUPJbUML" data-pnid-children="jZCnBDQa4gu0kiLcHqn90o">none</code> 的分组里，haiku-5.5 在 Forma 上是 4/5，而 bpy 是 5/6；Forma 在 <code data-page-node-id="RJco9fewbmrP7jCanBaMh1" data-pnid-children="V1Q5Y1p8JE1fwK4NdUx2gp">high</code> 档的成本优势（3.95×）也小于 <code data-page-node-id="t7888E8Bhy57bW25TY275k" data-pnid-children="obq0UO0I3VLA6VcNlr7lxy">low</code> 档（3.05×，但 Pass@3 差距更大）。作者自己的结论是「低推理档收益最大」——这意味着它更像是对弱模型与受限推理的补强，而不是对所有场景的普遍加速。</p>
+  </div>
+
+  <div data-page-node-id="PHLf5badNSzHgpSS4h5XRf" class="verdict">
+    <h4 data-page-node-id="cNx81zN0pcfLrxGc0PrZSd">本章判断</h4>
+    <p data-page-node-id="GLVURIKv2pSVsc0fLU9DI3">最大的风险不是性能不够，而是「自动检查通过」带来的虚假安全感。拓扑不变量能证明网格封闭，不能证明零件对。任何无人值守管线都必须保留一个独立的语义验证层——渲染看图、尺寸断言，或两者都要。</p>
+  </div>
+</section>
+
+<section data-page-node-id="sn6FDpg8I1XRMe9sET5QtX" id="s09" data-nav="落地路径">
+  <h2 data-page-node-id="8HzogzoeD07zoF69nWEUEZ"><span data-page-node-id="3M9IUB3fwKAMcqL6tCsTVm" class="num">09</span>落地路径</h2>
+  <p data-page-node-id="pw8jYBfDi10T4G4XKDiNtu" class="sub">从「看一眼」到「接入生产」，每一步都有明确的退出条件。</p>
+
+  <ol data-page-node-id="8RSu9FLspEbDMxKmwGHjvV" class="steps">
+    <li data-page-node-id="rTXzOQn8IJP2NXFcWagoBt"><b data-page-node-id="QicREe4RAN7um41ABVzBs5">L0 · 只读，不装</b>读 README 与 <code data-page-node-id="ldcBk8xINji7ajVhkvnn6i" data-pnid-children="n63ND7vvDiUHYuuvoJyfx2">docs/explanation/why-forma.md</code>，确认你的任务属于「精确尺寸零件」而非有机资产。退出条件：能说清自己要替换的是 <code data-page-node-id="C7EhQoA1F623uoBH6I9Rpd" data-pnid-children="Yrf893spXOUw9URxYCSTgq">bpy</code> 脚本循环的哪一段。</li>
+    <li data-page-node-id="8TpIOd4D0yAWMQtQCOST2Z"><b data-page-node-id="7TiDbPtJ5qii16pAzsluk8">L1 · 沙箱试跑</b>用 <code data-page-node-id="tkhaj0B5GuvHzWAulXMB7U" data-pnid-children="36KefGzH94EGX3cchP6TrU">npx -y forma-3d</code> 跑官方法兰示例，检查 GLB magic bytes、四视图 PNG 与 <code data-page-node-id="GZXgOTw2ilSNixs3qEX3H0" data-pnid-children="3MUTDUP3JVfUAzAjRfb9zp">WT=ok NM=0</code>。退出条件：产物在你的查看器里能正常打开。</li>
+    <li data-page-node-id="GZ6apDGk0Yi7iAWHZzCagK"><b data-page-node-id="HUOmMTs9mdBY1oayBnftGw">L2 · 自有任务 A/B</b>挑 3–5 个你已经在用的零件，让同一模型分别写 <code data-page-node-id="HqwwiP7YCONQ2V2zf6wNKA" data-pnid-children="uMCRwU4dxSYVLZ4MtRFelr">bpy</code> 与 Forma-Pipe，记录总轮数、completion token、IoU 与人工修正次数。退出条件：你的数据上收益方向成立。</li>
+    <li data-page-node-id="8e23MqIDLlhbHELcqsFCG5"><b data-page-node-id="AXHhq7nLDXUqOFFdetEPMh">L3 · 受控接入</b>固定 npm / cargo 版本，禁用文件导入（参照 <code data-page-node-id="4jGJbF0zq1gUDQZaU2O5KR" data-pnid-children="kaQthquzYfwTnU3Ac8ErcH">forma-server</code> 的硬化参数），把渲染预览设为强制步骤，保留 <code data-page-node-id="0eoQTUSQiIlJSiczc0ochC" data-pnid-children="vevdgMiqTneoGWE0rgAO4C">tx</code> 回滚点。退出条件：连续 100 次生成无语义错误逃逸。</li>
+    <li data-page-node-id="wgm3ILZnlNfCrd69N7j8NS"><b data-page-node-id="CHKFp8pWa4IGHQGYdpNOFB">L4 · 生产依赖</b>目前不建议。外部复现缺失、项目仅数日大、许可证与供应链都还需评估。退出条件：出现独立基准复现，且你的法务确认 GPL-3.0 的使用方式。</li>
+  </ol>
+
+  <figure data-page-node-id="93zVCL0vb9InkxIEYmkWA2">
+    <div data-page-node-id="HBgjoYlXFMm49CJ2npECrV" class="fig-box">
+      <svg data-page-node-id="Cc22t3dt9PET5T9Yp6kACW" viewBox="0 0 960 300" role="img" aria-label="Forma 落地成熟度阶梯：从观察到生产共五级，当前推荐停在受控接入">
+        <rect data-page-node-id="mhkmNQg5DCKUI1beSXk9A1" x="24" y="200" width="174" height="60" rx="4" fill="#E9F1F9" stroke="#2F6FB0"></rect>
+        <text data-page-node-id="HgGmzx0UnlRki88BpISiTP" x="111" y="188" text-anchor="middle" font-size="13" fill="#1F5288">L0 观察</text>
+        <text data-page-node-id="fxm5ba2g5XAsRPVghAHv02" x="111" y="224" text-anchor="middle" font-size="11" fill="#16181D">读文档</text>
+        <text data-page-node-id="wuhO3OzAEpAHk4kdIOKmTZ" x="111" y="242" text-anchor="middle" font-size="11" fill="#16181D">确认任务类型</text>
+
+        <rect data-page-node-id="CZeOeCgeuegRBgJdzRMFdo" x="208" y="172" width="174" height="88" rx="4" fill="#E9F1F9" stroke="#2F6FB0"></rect>
+        <text data-page-node-id="NNHvdUNN5yHqL1nKu8l463" x="295" y="160" text-anchor="middle" font-size="13" fill="#1F5288">L1 沙箱</text>
+        <text data-page-node-id="R03JBo5xy7fud5HBAczXtt" x="295" y="196" text-anchor="middle" font-size="11" fill="#16181D">npx 跑通示例</text>
+        <text data-page-node-id="SsmCWdeC7MystifTD2du08" x="295" y="214" text-anchor="middle" font-size="11" fill="#16181D">验证 GLB / PNG</text>
+        <text data-page-node-id="pf1U2ux7PgRpAA7vj8Qs1W" x="295" y="232" text-anchor="middle" font-size="11" fill="#16181D">零安装成本</text>
+
+        <rect data-page-node-id="hG911LG96uJ5zdSWYuppYY" x="392" y="144" width="174" height="116" rx="4" fill="#E6F2F1" stroke="#0F766E"></rect>
+        <text data-page-node-id="6J0LYxJVmbmj5XsIMRKSQD" x="479" y="132" text-anchor="middle" font-size="13" fill="#0A5750">L2 A/B</text>
+        <text data-page-node-id="1NSi9yaTb91zS7khrnEg7u" x="479" y="168" text-anchor="middle" font-size="11" fill="#16181D">自有 3–5 个零件</text>
+        <text data-page-node-id="WvapODYhequ8TCjkhiQ7sm" x="479" y="186" text-anchor="middle" font-size="11" fill="#16181D">同模型对比</text>
+        <text data-page-node-id="ujmXi0Vc2fev5Ku6bcwk0h" x="479" y="204" text-anchor="middle" font-size="11" fill="#16181D">记录 token / 轮数</text>
+        <text data-page-node-id="Q5XVhjlS2cFDeLZ3aTDblw" x="479" y="222" text-anchor="middle" font-size="11" fill="#16181D">看 IoU 与返工</text>
+
+        <rect data-page-node-id="qvgg08RvIOpsM4FduRGeYt" x="576" y="116" width="174" height="144" rx="4" fill="#FBF1E4" stroke="#B45309"></rect>
+        <text data-page-node-id="Sh4OCdZa3otHDl0WSWW79v" x="663" y="104" text-anchor="middle" font-size="13" fill="#8F3F06">L3 受控接入</text>
+        <text data-page-node-id="mIgb44FQ6IKDwwoVy7YQaR" x="663" y="140" text-anchor="middle" font-size="11" fill="#16181D">固定版本</text>
+        <text data-page-node-id="ND1jcmLxV6yXdsLYFxIucB" x="663" y="158" text-anchor="middle" font-size="11" fill="#16181D">强制渲染预览</text>
+        <text data-page-node-id="eFfyTqJSyCNMONZ0zNlCaz" x="663" y="176" text-anchor="middle" font-size="11" fill="#16181D">保留回滚点</text>
+        <text data-page-node-id="OMWU7ETUF4ERNkTxK9PZyw" x="663" y="194" text-anchor="middle" font-size="11" fill="#16181D">禁文件导入</text>
+        <text data-page-node-id="bFRGVmGoVIFlgVcNP31o0h" x="663" y="212" text-anchor="middle" font-size="11" fill="#16181D">当前推荐止步</text>
+
+        <rect data-page-node-id="aduhDQOxAYhVuoEfTzAmYq" x="760" y="88" width="174" height="172" rx="4" fill="#FBEAE8" stroke="#B3261E"></rect>
+        <text data-page-node-id="vU4VqJVcEbxmG9ozgl2jZp" x="847" y="76" text-anchor="middle" font-size="13" fill="#8E1C16">L4 生产</text>
+        <text data-page-node-id="g68U0Rx7rUiOWsVHXCDRkQ" x="847" y="112" text-anchor="middle" font-size="11" fill="#16181D">需外部复现</text>
+        <text data-page-node-id="tgFAuPot0vAOLBtRz0KLvn" x="847" y="130" text-anchor="middle" font-size="11" fill="#16181D">需法务评估</text>
+        <text data-page-node-id="ygkrQ4HhByGuLXbTXu7Mxd" x="847" y="148" text-anchor="middle" font-size="11" fill="#16181D">需供应链审计</text>
+        <text data-page-node-id="EmQLrgk3yFFq7hEGQcT97p" x="847" y="166" text-anchor="middle" font-size="11" fill="#16181D">暂不建议</text>
+      </svg>
+    </div>
+    <figcaption data-page-node-id="FhepP9RUxvi6Nq9lXAeEQx"><b data-page-node-id="bl0TkflFVhx3OAMGGdYOQg">图 6 · 落地成熟度阶梯。</b>分级为本研究给出的建议<span data-page-node-id="rkhuEkncTFppXqzrnBWtd3" class="src">[建模]</span>，不是项目官方路线图；项目自身的 <code data-page-node-id="izIUtLJbAzAs62idbk9DB3" data-pnid-children="7ioMeRBJsBakLAd4eCfE6E">ROADMAP.md</code> 另有计划项。</figcaption>
+  </figure>
+
+  <div data-page-node-id="uhR38ETps7Alc4VEAb8Njg" class="callout">
+    <p data-page-node-id="agiJaAhhEacLXS728AfZjH"><b data-page-node-id="YybXy5GKFm3aFBJ9AcBsA2">最小可用配置：</b>把 <code data-page-node-id="LozH0LE2mWmXtV1AONlAt1" data-pnid-children="mcP7XRVQP2u0B3VLziXbBS">forma-3d@{固定版本}</code> 装进隔离沙箱，只给 <code data-page-node-id="EOXi13cFiBysO83dV1s9kr" data-pnid-children="ROUKtfGZY0BqcRuAxCIj5L">eval</code> / <code data-page-node-id="kyVqeB3yV5ce3bvkqPjydn" data-pnid-children="9JswXBxG1InOf6vwcx19cR">export</code> 两个工具的权限，要求每次 <code data-page-node-id="dX5s5XKMN4lfHEvy3K4bzz" data-pnid-children="oxj884Tq7uAvUIVEI5xAQQ">eval</code> 同时产出 <code data-page-node-id="hcD6tyNxt8ytzTaMKstxdw" data-pnid-children="1crNiRnT7lI04Pq00ggENI">preview.png</code>，并用一个独立的尺寸断言脚本读取 GLB 包围盒。这套配置不依赖作者自测的任何性能数字，只依赖「能跑通、产物合法」这条已被第三方验证的事实。</p>
+  </div>
+
+  <div data-page-node-id="WlemAZJyZaPvSDiNPRxHYh" class="verdict">
+    <h4 data-page-node-id="zMCcNPQuczqxBjSf6kznTP">本章判断</h4>
+    <p data-page-node-id="7EPz1FH7iEnvwjJs5h9VHa">现在接入的正确姿势是「把它当成一个可以快速替换的实验组件」，而不是「把它当成 Blender 的替代品」。锁定版本、保留渲染兜底、自己跑 A/B，这三条做到就能拿到收益而不背上风险。</p>
+  </div>
+</section>
+
+<section data-page-node-id="WQe5TOtspCr6PkNJaL41fY" id="s10" data-nav="结论与来源">
+  <h2 data-page-node-id="3fOREHieZZaqURCSDVV9lD"><span data-page-node-id="6W4KtS7byiXL8i5XwBrvX9" class="num">10</span>结论与来源</h2>
+  <p data-page-node-id="Qmg0gsW15kDlTTikJV2cUW" class="sub">明确区分「已验证的事实」与「本文的判断」。</p>
+
+  <div data-page-node-id="YBQrZxN1KLuyeBUi91ayBJ" class="verdict">
+    <h4 data-page-node-id="ILY7yot5gEQiluTvxcjnJ5">最终判断（这是观点，不是共识）</h4>
+    <p data-page-node-id="E479CEWNBJ0LTV4I75aehZ">Forma 是一次成功的「面向智能体重新设计工具接口」实验：它证明了把几何内核、紧凑语言、结构化反馈和事务回滚绑在一起，可以让无人值守的零件生成变得便宜且可恢复。它<b data-page-node-id="SIdSvYfY9mLC6bnNrh5yqc">没有</b>证明自己能替代 Blender，也没有在独立复现中证明 3.49× 的 token 收益。对正在构建智能体工具链的人来说，最值得抄走的不是它的代码，而是它的约束设计——把 schema 当预算、把不变量当硬门、把失败当一等公民。</p>
+  </div>
+
+  <p data-page-node-id="9idOlCfJ6eQTXXkARWkcdm">以下来源按证据强度分组。一手指项目自身文档与仓库元数据；二手指第三方文章与实测；建模指本研究基于事实的归纳，不是原始事实。</p>
+
+  <ol data-page-node-id="csYP4tquUBpaUa0Ci55msb" class="refs">
+    <li data-page-node-id="sUyDgtdIuIRnMYYjqiUK7G"><span data-page-node-id="4wSDbIHgs0mlYKOE2ZIcl4" class="t">[一手 · 仓库]</span> wrong-nebula/forma，GitHub 仓库与 README。创建于 2026-12-02T18:09:07Z，抓取时 5,783 star / 464 fork / 43 open issues，GPL-3.0-or-later。<a data-page-node-id="nX7JxSTbfn39yv1EvdihPj" href="https://github.com/wrong-nebula/forma">github.com/wrong-nebula/forma</a></li>
+    <li data-page-node-id="lhag77FlQfy2NTXiVNzWKo"><span data-page-node-id="knKgwLtgpcWS9AqS5UsWFQ" class="t">[一手 · 文档]</span> AGENTS.md：MCP 四工具用法、token 效率循环、常见陷阱与导出格式矩阵。<a data-page-node-id="mssQayhCpOOLFBsVD6BnsE" href="https://github.com/wrong-nebula/forma/blob/main/AGENTS.md">AGENTS.md</a></li>
+    <li data-page-node-id="CkLWzhaH7aiQtJyRL03ygf"><span data-page-node-id="YHbZe37R1u2N6p9n4DzmM0" class="t">[一手 · 文档]</span> docs/explanation/architecture.md：六 crate 两层成员资格、事务内核生命周期、渐进式披露、单位边界。<a data-page-node-id="0ztb4Aab5ewOawWTruzXnl" href="https://github.com/wrong-nebula/forma/blob/main/docs/explanation/architecture.md">architecture.md</a></li>
+    <li data-page-node-id="V7G6QDEXP2DVhllCrvCNjh"><span data-page-node-id="XAzdZ9kjufewRO0Bdvg1iK" class="t">[一手 · 文档]</span> docs/explanation/why-forma.md：四类失败模式、四项核心设计决策、贡献者预算。<a data-page-node-id="mDGzZvMYodCbEpQAaxDmtP" href="https://github.com/wrong-nebula/forma/blob/main/docs/explanation/why-forma.md">why-forma.md</a></li>
+    <li data-page-node-id="CBiz0lVZv2rx1uAA9AKzJI"><span data-page-node-id="huANJVBGuPFrAe36gHBgTx" class="t">[一手 · 基准]</span> docs/EXTENDED_BENCHMARK_REPORT.md：12 模型 / 9 实验室、推理强度扫描、成本与 IoU 表格。<a data-page-node-id="HFR55BQ5sRGimHE6p8T4F3" href="https://github.com/wrong-nebula/forma/blob/main/docs/EXTENDED_BENCHMARK_REPORT.md">EXTENDED_BENCHMARK_REPORT.md</a></li>
+    <li data-page-node-id="nrBMPQeeO1d9uvoGJ4Mr6s"><span data-page-node-id="5zASJqfMslKs1X7wB67X70" class="t">[一手 · 元数据]</span> GitHub REST API：<code data-page-node-id="iyw7QPqqZoK4x7SCFGYeRB" data-pnid-children="uZvoOh21Hy19H8ITxOOYxN">/repos/wrong-nebula/forma</code>，2026-12-04 抓取。</li>
+    <li data-page-node-id="TPv0tmlEl7xfrdqrBygnlV"><span data-page-node-id="n49nOIZRmsCXgmplHK3Seu" class="t">[二手 · 实测]</span> AI Frontier Post，Forma hands-on（2026-12-03）：Node 24 沙箱、<code data-page-node-id="ShAZHMvElRr2xURu8Bo4Y5" data-pnid-children="RroYf4ypzXv6UGD9kHjJmf">forma-3d@0.4.2</code> WASM 路径的法兰/螺母/带柄杯耗时，GLB magic bytes 与 MCP <code data-page-node-id="dtiCLDzeKLvuUle4QLUxtP" data-pnid-children="Hdll9CNPqFpr0i2cxLT8VU">tools/list</code> 验证。<a data-page-node-id="2Iccy31ru8UHoCqKpG1BjP" href="https://aifrontierpost.com/articles/forma-rust-headless-blender-tutorial">原文</a></li>
+    <li data-page-node-id="uTAuU9uGfi09wlpG13mBXm"><span data-page-node-id="UYJB2dcWDFIouaim7HphgP" class="t">[二手 · 分析]</span> ExplainX，Forma: A 1.7 MB Rust 3D Engine（2026-12-03）：对 Pass@1 差距、薄样本单元格、许可证与供应链风险的独立分析。<a data-page-node-id="6ABObEu4LaAZRnspq1mVdK" href="https://www.explainx.ai/blog/forma-rust-headless-blender-replacement-mcp-3d-agents-github-december-2026">原文</a></li>
+    <li data-page-node-id="9YAXd4p9HUofE56F16q5Cs"><span data-page-node-id="gFxzfdM7RiWQKYeQtDdJsj" class="t">[二手 · 分析]</span> CellCog，Forma: Blender Rewritten in Rust for AI Agents（2026-12-04）：时间线、发布推文与 README 数字差异的梳理。<a data-page-node-id="6Bo5NQpDZp0d6AP8hJofFZ" href="https://cellcog.ai/blog/forma-rust-blender-for-agents">原文</a></li>
+    <li data-page-node-id="rclblUJNrt7xLpb94NUwbg"><span data-page-node-id="f0gNTXTRJXDTxRdkHwj8DF" class="t">[二手 · 项目]</span> blender_mcp（Rust）项目说明：PyO3 + Tokio + RNA 驱动的嵌入式 MCP，10 个合并工具。<a data-page-node-id="Twak2OADYAywUFUuQelHKx" href="https://hub.mozi1924.com/projects/blender_mcp">项目页</a></li>
+    <li data-page-node-id="EjLWzBlrS4GPYTFmgKZSFu"><span data-page-node-id="vvF4BetU9heW44OCzcj05Z" class="t">[二手 · 项目]</span> lib.rs：primase-blender 0.2.0（2026-11-06）与 blenderui 0.6.0（2026-11-26）的 crate 说明、版本与许可证信息。<a data-page-node-id="1KZfBLNCE6SpVPlWeEFXZV" href="https://lib.rs/crates/primase-blender">primase-blender</a> · <a data-page-node-id="7hTgggCzev3EmOOdW9lWkK" href="https://lib.rs/crates/blenderui">blenderui</a></li>
+    <li data-page-node-id="LRD0LukfToYcV8Ckjznsj9"><span data-page-node-id="jH5gw3gGCA3wHdDPfyvZQx" class="t">[建模]</span> 图 1「四条路线」、图 5「选型决策树」、图 6「成熟度阶梯」及全文的判断句，均为本研究基于上述一手与二手事实的归纳，不代表项目官方立场。</li>
+  </ol>
+
+  <div data-page-node-id="8s1GQsb3QREV2z6rk0ANR2" class="callout">
+    <p data-page-node-id="VAjGNbAFB2rnfa8UoD1FRz"><b data-page-node-id="ZeFW42yHhvXwMlUPxHxCfn">时效声明：</b>本稿写于 2026-12-04。Forma 建库仅 2 天，一天内发布三个版本（v0.4.2–v0.4.4），本文引用的数字与结论可能已经过时。复核时请以仓库当前 README 与实际二进制为准。</p>
+  </div>
+</section>
+
+</div>
+</main>
+
+<footer data-page-node-id="9cuQv3Fv48ZYYsQa0rixZP">
+  <div data-page-node-id="47amsRuj1kzw3BRxQTEusP" class="wrap">© 2026 研发中心<span data-page-node-id="3sXSzzgg7duKuyFcKwEnFx">Forma：Rust 重写无头 Blender 的实证盘点</span><span data-page-node-id="rHG6Pj0ml51fBHU2Txifes">2026-12-04 · 单文件 HTML · 零外部依赖</span></div>
+</footer>
+
+
+
+</body></html>

@@ -1,0 +1,745 @@
+<!DOCTYPE html>
+<html data-page-node-id="22H4WIvmcRfaqki20mmVSV" lang="zh-CN"><head data-page-node-id="tPiXG2hJ3uG4S0OwLPVHDj">
+<meta data-page-node-id="NIMuRYaMrukTHZDPP3rJND" charset="utf-8">
+<meta data-page-node-id="rfmlYSePfRWg0vmj4D0cDg" name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="解读 MopMonk-DS-1.0-Preview 网络安全技术报告：离线多轨迹后训练把 ExploitGym 成功率从 15.3% 抬到 24.2%，但重量化会抹掉 6.67 个百分点的因果验证收益，真正值得学的是它的证据纪律。">
+<meta name="keywords" content="mopmonk-ds, security-post-training, offline-trajectories, quantization-ablation, evidence-boundary, paper-note">
+<meta name="author" content="军舰">
+<meta name="date" content="2026-12-04">
+<title data-page-node-id="dEEJf2FlthFErIUWHChmFz" data-pnid-children="5DfX03DDcAElidf4116jUw">MopMonk-DS-1.0-Preview 论文解读</title>
+<style data-page-node-id="I7Lilw5ErYNPaMVeR0bXTA" data-pnid-children="7eIlGsMoTWWsetX9BokR0J">
+/* ═══════════════ 1. 设计令牌（唯一取色来源） ═══════════════ */
+:root{
+  /* 纸面与文字三级灰阶 —— 全部 ≥3.0 对比度（纸白底 #FBFAF7） */
+  --paper:#FBFAF7;      /* 页面底色 */
+  --card:#FFFFFF;       /* 卡片底色 */
+  --ink:#16181D;        /* ≈9.9  正文 / 标题 */
+  --ink2:#333941;       /* ≈4.2  导语 / 表头 / 图注强调 */
+  --ink3:#4A505A;       /* ≈3.0  图注 / meta / 来源 / 坐标轴标签 */
+  /* 线条 */
+  --line:#E3DFD6;       /* 常规描边 */
+  --line2:#EFEBE2;      /* 表格斑马纹 / 浅分隔 */
+  /* 语义色：原色只用于色块 / 底纹 / 描边 */
+  --amber:#B45309;  --green:#2E7D32;  --blue:#2F6FB0;
+  --teal:#0F766E;   --purple:#6D3FB5; --red:#B3261E;
+  /* 语义色的「文字版」：凡当文字用一律用 -t，确保小字 ≥3.0 */
+  --amber-t:#8F3F06; --green-t:#1B5820; --blue-t:#1F5288;
+  --teal-t:#0A5750;  --purple-t:#5A3099; --red-t:#8E1C16;
+  /* 语义浅底（airiness 靠浅底纹获得，不靠把字冲淡） */
+  --amberbg:#FBF1E4; --greenbg:#EAF4EA; --bluebg:#E9F1F9;
+  --tealbg:#E6F2F1;  --purplebg:#F0EAF9; --redbg:#FBEAE8;
+  /* 语义浅底的配套描边（= 浅底色压暗一档） */
+  --amberline:#EBD9BF; --greenline:#CFE3CF; --blueline:#CBDCEE;
+  --tealline:#C6DFDC;  --purpleline:#DCCEEF; --redline:#F0CFCB;
+  /* 尺度 */
+  --maxw:1060px; --radius:10px; --gap:24px;
+}
+
+/* ═══════════════ 2. 基础排版 ═══════════════ */
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font:16px/1.75 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",
+       "PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  /* 全局兜底：防止长 token 撑破页面（坑 #12） */
+  overflow-wrap:break-word;
+}
+.wrap{max-width:var(--maxw); margin:0 auto; padding:0 24px}
+h1,h2,h3,h4{line-height:1.35; margin:0 0 .5em; font-weight:650; letter-spacing:-.01em}
+h1{font-size:34px}
+h2{font-size:25px}
+h3{font-size:19px}
+h4{font-size:16px}
+p{margin:0 0 1em}
+a{color:var(--blue-t); text-decoration:none; border-bottom:1px solid var(--line)}
+a:hover{border-bottom-color:var(--blue-t)}
+strong{font-weight:650}
+ul,ol{margin:0 0 1em; padding-left:1.4em}
+li{margin:.3em 0}
+hr{border:0; border-top:1px solid var(--line); margin:32px 0}
+
+/* 行内代码 / 代码块：绝不加 white-space:nowrap（坑 #12） */
+code{
+  font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--line2); padding:1px 5px; border-radius:4px;
+  overflow-wrap:anywhere;
+}
+pre{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:14px 16px; overflow-x:auto; margin:0 0 1em;
+}
+pre code{background:none; padding:0; font-size:13.5px; line-height:1.65}
+
+/* ═══════════════ 3. 页首（hero） ═══════════════ */
+header.hero{padding:64px 0 36px; border-bottom:1px solid var(--line)}
+.kicker{
+  font-size:12.5px; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--amber-t); font-weight:650; margin:0 0 14px;
+}
+header.hero h1{margin:0 0 16px; max-width:22em}
+.lead{font-size:18px; color:var(--ink2); margin:0 0 20px; max-width:44em}
+.meta{font-size:13px; color:var(--ink3); display:flex; flex-wrap:wrap; gap:6px 18px}
+.meta span::before{content:"·"; margin-right:18px; color:var(--line)}
+.meta span:first-child::before{content:none; margin:0}
+
+/* ═══════════════ 4. 粘性目录 ═══════════════ */
+nav{
+  position:sticky; top:0; z-index:20;
+  background:rgba(251,250,247,.92); backdrop-filter:saturate(1.4) blur(8px);
+  border-bottom:1px solid var(--line);
+}
+nav .wrap{display:flex; gap:4px; overflow-x:auto; padding-top:8px; padding-bottom:8px}
+nav a{
+  flex:0 0 auto; font-size:13.5px; color:var(--ink2);
+  padding:5px 10px; border-radius:6px; border:0; white-space:nowrap;
+}
+nav a:hover{background:var(--line2); color:var(--ink)}
+/* 锚点跳转留白：否则标题被粘性导航压住（坑 #15） */
+section{scroll-margin-top:24px}
+
+/* ═══════════════ 5. 章节 ═══════════════ */
+main{padding:8px 0 72px}
+section{padding:60px 0 0}
+section>h2{display:flex; align-items:baseline; gap:12px; margin-bottom:20px}
+section>h2 .num{
+  font-size:13px; font-weight:700; letter-spacing:.06em;
+  color:var(--amber-t); flex:0 0 auto;
+}
+.sub{font-size:14.5px; color:var(--ink3); margin:-10px 0 22px}
+
+/* ═══════════════ 6. 卡片与栅格（子项必须 min-width:0，坑 #10） ═══════════════ */
+.card{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:20px 22px; margin:0 0 var(--gap); min-width:0;
+}
+.card>h3,.card>h4{margin-top:0}
+.card>:last-child{margin-bottom:0}
+.grid2,.grid3{display:grid; gap:var(--gap); margin:0 0 var(--gap)}
+.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid2>*,.grid3>*,.axis>div{min-width:0}
+@media(max-width:860px){ .grid2,.grid3{grid-template-columns:minmax(0,1fr)} }
+
+/* 语义底纹卡片：底色用 *bg，描边用 *line，标题文字用 *-t */
+.card.amber{background:var(--amberbg); border-color:var(--amberline)}
+.card.green{background:var(--greenbg); border-color:var(--greenline)}
+.card.blue{background:var(--bluebg);  border-color:var(--blueline)}
+.card.teal{background:var(--tealbg);  border-color:var(--tealline)}
+.card.purple{background:var(--purplebg); border-color:var(--purpleline)}
+.card.red{background:var(--redbg);   border-color:var(--redline)}
+.card.amber h3,.card.amber h4{color:var(--amber-t)}
+.card.green h3,.card.green h4{color:var(--green-t)}
+.card.blue h3,.card.blue h4{color:var(--blue-t)}
+.card.teal h3,.card.teal h4{color:var(--teal-t)}
+.card.purple h3,.card.purple h4{color:var(--purple-t)}
+.card.red h3,.card.red h4{color:var(--red-t)}
+
+/* 结论框（每章末尾的判断） */
+.verdict{
+  border-left:3px solid var(--amber); background:var(--amberbg);
+  border-radius:0 var(--radius) var(--radius) 0;
+  padding:16px 20px; margin:20px 0 0;
+}
+.verdict h4{color:var(--amber-t); margin:0 0 6px; font-size:15px}
+.verdict p:last-child{margin-bottom:0}
+
+/* 提示框（中性） */
+.callout{
+  border:1px dashed var(--line); border-radius:var(--radius);
+  padding:14px 18px; margin:0 0 var(--gap); color:var(--ink2); font-size:15px;
+}
+.callout>:last-child{margin-bottom:0}
+
+/* ═══════════════ 7. 数据元件 ═══════════════ */
+.stat{display:flex; flex-direction:column; gap:2px; min-width:0}
+.stat .v{font-size:30px; font-weight:700; line-height:1.15; color:var(--ink)}
+.stat .u{font-size:12.5px; color:var(--ink3)}
+.tag,.pill{
+  display:inline-block; font-size:11.5px; font-weight:600; line-height:1;
+  padding:4px 8px; border-radius:999px; margin:0 4px 4px 0;
+  background:var(--line2); color:var(--ink2);
+}
+.tag.amber{background:var(--amberbg); color:var(--amber-t)}
+.tag.green{background:var(--greenbg); color:var(--green-t)}
+.tag.blue{background:var(--bluebg);  color:var(--blue-t)}
+.tag.teal{background:var(--tealbg);  color:var(--teal-t)}
+.tag.purple{background:var(--purplebg); color:var(--purple-t)}
+.tag.red{background:var(--redbg);   color:var(--red-t)}
+
+/* 键值表（紧凑事实列表） */
+.kv{display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:0 0 1em; font-size:15px}
+.kv dt{color:var(--ink3); white-space:nowrap}
+.kv dd{margin:0; min-width:0}
+
+/* 步骤条（上手路径 / 落地顺序） */
+.steps{list-style:none; padding:0; margin:0 0 var(--gap); counter-reset:st}
+.steps>li{
+  position:relative; padding:0 0 18px 38px; margin:0;
+  border-left:1px solid var(--line); counter-increment:st;
+}
+.steps>li:last-child{border-left-color:transparent; padding-bottom:0}
+.steps>li::before{
+  content:counter(st); position:absolute; left:-13px; top:0;
+  width:26px; height:26px; border-radius:50%;
+  background:var(--card); border:1px solid var(--line);
+  color:var(--amber-t); font-size:12.5px; font-weight:700;
+  display:flex; align-items:center; justify-content:center;
+}
+.steps>li>b{display:block; margin-bottom:2px}
+
+/* ═══════════════ 8. 表格 ═══════════════ */
+.tw{overflow-x:auto; margin:0 0 var(--gap)}   /* 表内横向滚动是设计内的 */
+table{width:100%; border-collapse:collapse; font-size:14.5px; background:var(--card)}
+caption{caption-side:top; text-align:left; font-size:13px; color:var(--ink3); padding-bottom:8px}
+th,td{padding:9px 12px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top}
+thead th{
+  font-size:12.5px; letter-spacing:.04em; color:var(--ink2);
+  border-bottom:1.5px solid var(--ink3); white-space:nowrap;
+}
+tbody tr:nth-child(even){background:var(--line2)}
+td.num,th.num{text-align:right; font-variant-numeric:tabular-nums}
+/* 窄屏：表格转块级横向滚动，绝不允许撑破页面（坑 #10 / [C]） */
+@media(max-width:760px){ table{display:block; overflow-x:auto} }
+
+/* ═══════════════ 9. 图表（手写 SVG） ═══════════════ */
+figure{margin:0 0 32px; min-width:0}
+.fig-box{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:16px; overflow-x:auto; min-width:0;
+}
+.fig-box svg{display:block; width:100%; height:auto; min-width:600px}
+figcaption{font-size:13px; color:var(--ink3); margin-top:10px; line-height:1.6}
+figcaption b{color:var(--ink2); font-weight:650}
+/* 位图（仅在无法用 SVG 表达时使用，必须 base64 内嵌） */
+figure img{display:block; max-width:100%; height:auto; border-radius:6px; margin:0 auto}
+
+/* ═══════════════ 10. 来源与页脚 ═══════════════ */
+.src{font-size:13px; color:var(--ink3); margin:6px 0 0}
+.src a{color:var(--ink3); border-bottom-color:var(--line)}
+ol.refs{font-size:13.5px; color:var(--ink2); padding-left:1.6em}
+ol.refs li{margin:.45em 0}
+ol.refs .t{color:var(--ink3)}
+footer{
+  border-top:1px solid var(--line); padding:28px 0 56px;
+  font-size:13px; color:var(--ink3);
+}
+footer .wrap{display:flex; flex-wrap:wrap; gap:8px 24px; justify-content:space-between}
+
+/* ═══════════════ 11. 打印 ═══════════════ */
+@media print{
+  nav{display:none}
+  section{padding-top:28px; break-inside:avoid}
+  figure,.card,.verdict{break-inside:avoid}
+  body{background:#fff}
+}
+</style>
+</head>
+<body data-page-node-id="DWzZOX9OkGzsgNY4AWDwQj">
+
+<header data-page-node-id="J8AE3CkcaH43Oo7XdVy8ox" class="hero">
+  <div data-page-node-id="QBz6LgQkd3FeNepU0Ppv2c" class="wrap" style="white-space:pre-wrap"><p data-page-node-id="yEH1MscOiWc5AfPFSwguxs" class="kicker">论文解读</p><h1 data-page-node-id="2OWuUU72wdz451fTbqZ6LV">MopMonk-DS-1.0-Preview 论文解读</h1><p data-page-node-id="fDkNBOPZb53d1bpQzDeFOd" class="lead">MopMonk-DS-1.0-Preview 用离线多轨迹后训练把网络安全基座 ExploitGym 成绩从 15.3% 抬到 24.2%，但更值得读的是它对证据边界的克制：重量化会抹掉 6.67 个百分点的因果验证成功率，而这个结论并不唯一归因于量化本身。</p><div data-page-node-id="UaSQmtVKZmPaKycQlpHQvr" class="meta">
+      <span data-page-node-id="YNRj4FABnkTGW1QgN0UHw6">2026-12-04</span>
+      <span data-page-node-id="LYfcrtsGzvRALhDWhfXxm5">论文研读 · ai-research-doc</span>
+      <span data-page-node-id="bbVW9KKEnwwpozYRvw6OSR">基于 DeepSeek V4.1 Flash 的网络安全专用模型技术报告</span>
+    </div></div>
+</header>
+
+<nav data-page-node-id="NLtXEKaNU0JYvJwzkxzr5z">
+  <div data-page-node-id="hWeyXItWC3GEIzk4kJdBmN" class="wrap">
+    <!-- 目录项由 build_doc.py 从各章节的 data-nav 自动生成；手写时按需增删 -->
+    <!--NAV_START-->
+    <a data-page-node-id="tXxDEIvjBkEWo0CTTzJvOO" href="#s01">01 论文主张</a>
+    <a data-page-node-id="awMExuxgFPtsnB5VAXqMEA" href="#s02">02 训练方法</a>
+    <a data-page-node-id="gDqtOEHvHkVsXm2DhUBs7A" href="#s03">03 数据构建</a>
+    <a data-page-node-id="iBRiK5mQB9iyZcx5a2PzEI" href="#s04">04 关键结果</a>
+    <a data-page-node-id="zlKeSUthNpBu1A80TMO43d" href="#s05">05 高精度推理</a>
+    <a data-page-node-id="KAM69l5JJ6XD3wiJhoU5eE" href="#s06">06 既有工作关系</a>
+    <a data-page-node-id="hUGgCBOItBmRBhPEOjCcNC" href="#s07">07 我的判断</a>
+    <a data-page-node-id="sSo2iSlAJwYXoPvojFh0Ja" href="#s08">08 可借鉴做法与参考</a>
+    <!--NAV_END-->
+  </div>
+</nav>
+
+<main data-page-node-id="xlv8vkOaYRE5YYbpX0ImMm">
+<div data-page-node-id="ksgOFpMG44k1rNTgipRB5t" class="wrap">
+
+<section data-page-node-id="oayOp7tFG81d7Cnx7KtTUL" id="s01" data-nav="论文主张">
+  <h2 data-page-node-id="RMJFPLCrnswajEIfAdqFqB"><span data-page-node-id="zGaJvDV6KBobQ5ywvVCA3v" class="num">01</span>论文主张</h2>
+  <p data-page-node-id="Wb7Zxf1CTQelQTtLEuVmIr" class="sub">这篇报告要解决什么，给出了什么答案，答案有多硬。</p>
+
+  <div data-page-node-id="VYACErWEnNc6E9o4CM0Zb9" class="grid3">
+    <div data-page-node-id="nC4WN7IpVbJZJ2YF21yhrt" class="card"><div data-page-node-id="wj2hCL6Xve1aqsYMwX7oEh" class="stat"><span data-page-node-id="RIsPZr0Fm3KvYvQQE6mJ8A" class="v">24.2%</span><span data-page-node-id="bUbpSdcsGvLMGpAmuGwxPl" class="u">ExploitGym 成功率，基座 15.3%</span></div></div>
+    <div data-page-node-id="iPnorcWxUJPvFklcH0Hnds" class="card"><div data-page-node-id="4dsfcGTO9mBzbfQ0Wn5QdD" class="stat"><span data-page-node-id="gPxzGcNKWMasqpGUSpHyj9" class="v">+58%</span><span data-page-node-id="uQiyIXntvHjNoCyWjwX84a" class="u">相对提升幅度</span></div></div>
+    <div data-page-node-id="CWhFFyNop6ETVr7eFSTxMr" class="card"><div data-page-node-id="g9ttribZFpEL5hRSGuId3L" class="stat"><span data-page-node-id="hguOxtSILCVW05XTt2vSz1" class="v">−6.67pp</span><span data-page-node-id="vTBmd9jjtkSuEKcKqYona7" class="u">重量化后的因果验证损失</span></div></div>
+  </div>
+
+  <p data-page-node-id="95EB8FGSBM3JCT3z84Cp4G"><strong data-page-node-id="vOStKLE5yS6lPeqxpKTUqF">问题。</strong>通用大模型在网络安全任务上持续落后，原因有两层叠加：一是需要横跨内存破坏、二进制逆向、Web 攻击面与防御机制（ASLR、栈金丝雀、沙箱、WAF）的专门知识；二是真实利用是长时序迭代过程——分析师要在数十到数百次工具交互中交替做静态分析、动态调试、假设修正与载荷试错，并保持状态连贯。最大的二进制利用基准 ExploitGym 含 869 个真实目标，前沿模型成功率仍低于 36%<span data-page-node-id="7MPvlSqbYCRZqjEyHpCTQx" class="src">（原文 §1.1，2026）</span>。</p>
+
+  <p data-page-node-id="d7qLHaRLsh0LGlOHetWEVE"><strong data-page-node-id="wHed7MXiFYvNXFgZoGFNRu">主张。</strong>MopMonk-DS-1.0-Preview 以 DeepSeek V4.1 Flash（40 层 MoE 文本基座）为起点，用「持续预训练注入领域知识 + 在验证过的智能体轨迹上做监督微调」两段式后训练获得攻击链能力；训练侧靠离线结构化知识迁移避开在线强化学习的高昂环境交互，服务侧坚持 BF16/FP32 精度并用算子融合补回吞吐<span data-page-node-id="nqML73y3dCTBv5FaKVIJFe" class="src">[一手] 原文 §1.2、§4</span>。</p>
+
+  <p data-page-node-id="lZKaXdeukTgrnfsHiOf2eN"><strong data-page-node-id="p6RVa5wgqg3TxDBdwbWmqr">结论。</strong>在 5 个公开基准上全面超过基座：ExploitGym 24.2%、Cybench 93.8%、CVE-Bench 92.5%、SEC-Bench Pro 71.0%、CWE-bench v2 62.0%。同一 checkpoint 的等预算消融显示，把后训练权重重新量化到 MXFP4/FP8 会把因果验证成功率从 49.33% 拉低到 42.67%<span data-page-node-id="CEsOZQCCCclpopDA27kuHu" class="src">[一手] 原文 §5.2、§5.3</span>。</p>
+
+  <div data-page-node-id="4uEjgvM9XVipSjX8FsVt39" class="callout">
+    <p data-page-node-id="XHQyhf1r3ASy99rKB4swSQ"><strong data-page-node-id="GQXvspHU801Lr3DwBKCS1T">读法提醒：</strong>这是一份厂商自述的技术报告，而非独立评测。大量数字带有明确的实验条件（节点数、并发、输入输出长度、证据编号 E1–E29），解读时必须连条件一起引用；作者自己也反复标注混杂因素与负结果，这在厂商报告里并不常见。</p>
+  </div>
+
+  <div data-page-node-id="CtOElWwgxPAGIpAphNCdsQ" class="verdict">
+    <h4 data-page-node-id="QDSDHkxPuvJQTZTViE0e2R">本章判断</h4>
+    <p data-page-node-id="oeCVxFDlePwwC8QTb0MM5P">报告的真正主张不是「我们做出了更强的模型」，而是「领域后训练的收益真实存在，但只有保留训练时的参数表示才能兑现」——精度消融是支撑这一主张的核心证据。</p>
+  </div>
+</section>
+<!--NEXT-->
+
+<section data-page-node-id="2RGEJI6pCqpEHzczwE2cMB" id="s02" data-nav="训练方法">
+  <h2 data-page-node-id="f3eUDAmCwu48Pg1E0PXFhP"><span data-page-node-id="8LmeF8JlAl6jlaQlQ7ZOux" class="num">02</span>训练方法</h2>
+  <p data-page-node-id="FxSEzkgKL15dEYH8gjoYiF" class="sub">两段式后训练分别在做什么，各自的监督信号有何不同。</p>
+
+  <p data-page-node-id="sE7tJN6pBOGzd5pN9nLVRG">训练管线是一条两阶段流水线：<strong data-page-node-id="XTZoGy2FBh6g51QqM2AaCS">持续预训练（CPT）</strong>先把网络安全语料注入基座，用全 token 的下一词预测损失，并把通用数据当作回放缓冲以防灾难性遗忘；<strong data-page-node-id="FsJHDX8ZAfdkdXQt1oXEbC">监督微调（SFT）</strong>再在验证过的智能体轨迹上训练，只对 assistant 生成的 token 计算损失。两阶段共享同一套 Hopper 上的分布式基础设施（FSDP2 + 上下文并行 + 专家并行），差别在数据格式、损失设计与学习率日程<span data-page-node-id="FX61aq8EamkbyupO2lxS3l" class="src">[一手] 原文 §2.1</span>。</p>
+
+  <figure data-page-node-id="Cm5gQZkuaGd4y4Jx4C1NHz">
+    <div data-page-node-id="zsKUOj9DSRbJAhBDQTV4me" class="fig-box">
+      <svg data-page-node-id="bVJG0yPc2kmvfDMl0Lkw9y" viewBox="0 0 960 200" role="img" aria-label="五阶段训练与服务流水线：基座、持续预训练、监督微调、导出、高精度服务">
+        <defs data-page-node-id="g87cOiPuCdcU13zSiWZCNI">
+          <marker data-page-node-id="vu1APxzew87XE1QlMe8ul5" id="pipeArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path data-page-node-id="l81kUy6weaCr2UhhDMg8s4" d="M0,0 L10,5 L0,10 z" fill="#4A505A"></path>
+          </marker>
+        </defs>
+        <text data-page-node-id="JworhnuDyeFYYUADnyIt9p" x="480" y="34" text-anchor="middle" font-size="15" font-weight="600" fill="#16181D">训练与服务流水线</text>
+        <rect data-page-node-id="NuY3qcVW85lad4BrFemd1z" x="75" y="62" width="130" height="56" rx="6" fill="#E9F1F9" stroke="#2F6FB0"></rect>
+        <text data-page-node-id="hYhl2R6f1EFjAAUaDrHuz5" x="140" y="86" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">基座模型</text>
+        <text data-page-node-id="iKBDBe89jT55bwGPiVHmJa" x="140" y="104" text-anchor="middle" font-size="11.5" fill="#333941">V4.1 Flash</text>
+        <rect data-page-node-id="fzD01UOJ3ARuq1S0AheCHg" x="245" y="62" width="130" height="56" rx="6" fill="#E6F2F1" stroke="#0F766E"></rect>
+        <text data-page-node-id="btkb7QArmM2UzuGAglO6R2" x="310" y="86" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">CPT</text>
+        <text data-page-node-id="eAzGU3j2LRZD2vmfVmN7KK" x="310" y="104" text-anchor="middle" font-size="11.5" fill="#333941">领域知识注入</text>
+        <rect data-page-node-id="rJDXic4i0TMz4WOde1DlmB" x="415" y="62" width="130" height="56" rx="6" fill="#F0EAF9" stroke="#6D3FB5"></rect>
+        <text data-page-node-id="jLVCWtW9uV3mgg7zwbkHVa" x="480" y="86" text-anchor="middle" font-size="13" font-weight="600" fill="#5A3099">SFT</text>
+        <text data-page-node-id="jDR15BqETlH3osFmbCTZMS" x="480" y="104" text-anchor="middle" font-size="11.5" fill="#333941">验证轨迹微调</text>
+        <rect data-page-node-id="OJ6UNN7iY3eJDbfv5QrOwh" x="585" y="62" width="130" height="56" rx="6" fill="#FBF1E4" stroke="#B45309"></rect>
+        <text data-page-node-id="GE78wKLHLC5Oc9YAtyEsAY" x="650" y="86" text-anchor="middle" font-size="13" font-weight="600" fill="#8F3F06">导出</text>
+        <text data-page-node-id="rVOVKhmVkgvEKDzCWcFfln" x="650" y="104" text-anchor="middle" font-size="11.5" fill="#333941">BF16/FP32 保留</text>
+        <rect data-page-node-id="PFZtDBUPUxNEaq0rAWzwld" x="755" y="62" width="130" height="56" rx="6" fill="#EAF4EA" stroke="#2E7D32"></rect>
+        <text data-page-node-id="OCGhvwesyamNCoFADZEvIT" x="820" y="86" text-anchor="middle" font-size="13" font-weight="600" fill="#1B5820">服务</text>
+        <text data-page-node-id="ZnDpav4hYNaE554ejvI2Q1" x="820" y="104" text-anchor="middle" font-size="11.5" fill="#333941">DeepInfer + 融合</text>
+        <line data-page-node-id="zXcekhTNa7EcHpBVivQZUA" x1="207" y1="90" x2="243" y2="90" stroke="#4A505A" marker-end="url(#pipeArrow)"></line>
+        <line data-page-node-id="Fj0vXTAYJsaEbPqUPUA6CL" x1="377" y1="90" x2="413" y2="90" stroke="#4A505A" marker-end="url(#pipeArrow)"></line>
+        <line data-page-node-id="A4wHj6LkE71VO0LUa81K4l" x1="547" y1="90" x2="583" y2="90" stroke="#4A505A" marker-end="url(#pipeArrow)"></line>
+        <line data-page-node-id="zhi6rv8p0HXKPRXZDuvsr2" x1="717" y1="90" x2="753" y2="90" stroke="#4A505A" marker-end="url(#pipeArrow)"></line>
+        <text data-page-node-id="0saUIqkWLLRHCtEGtwXVzA" x="480" y="160" text-anchor="middle" font-size="12" fill="#4A505A">CPT 输出只是 SFT 的初始化，不是可直接部署的模型</text>
+      </svg>
+    </div>
+    <figcaption data-page-node-id="CYthWN0rNb9PWxHAJHcK5M"><b data-page-node-id="hK3sSWeV8xq5Itgcqj4WnD">图 1 · 训练与服务流水线。</b>CPT 与 SFT 共享分布式基础设施，导出阶段保留训练精度，服务阶段用算子融合补回吞吐。来源：<span data-page-node-id="t3Dismh7obyeWlcs8S5PvO" class="src">原文 §1.2、§2.1、§4</span></figcaption>
+  </figure>
+
+  <div data-page-node-id="h0vfBx8nYAJaoE9wDWxCHr" class="tw"><table data-page-node-id="gNUV8ZvuMUHMgjt8ZoDyec">
+    <caption data-page-node-id="RcWAe4IQC2hwKD5NUVxz5I">表 1 · CPT 与 SFT 的关键差别</caption>
+    <thead data-page-node-id="5cC9AC7q5iTLDAJawqBy07"><tr data-page-node-id="rulrMhimTNDaw1v1NpK3Cr"><th data-page-node-id="CmBwgIAsUbMXIOByvWbU5O">维度</th><th data-page-node-id="i6pfA3kpZwuShQi9NFFp1a">CPT</th><th data-page-node-id="WG1Gvof6LQyP34pKShvwJM">SFT</th></tr></thead>
+    <tbody data-page-node-id="gg9AWwc9iiskTWM2wCZq8u">
+      <tr data-page-node-id="8DeTPOGffrlXC46vKH1y1W"><td data-page-node-id="eUVG8e2TdJYJgAQTF47BdM">输入形态</td><td data-page-node-id="7Eue7z56yVKdVhG5McsdWu">非结构化文档</td><td data-page-node-id="NHAF3yaMWe3uZLCNqGcJJl">结构化智能体轨迹（solve / compact 窗口）</td></tr>
+      <tr data-page-node-id="PbeqK6nMZJLVTRECcLrNF7"><td data-page-node-id="mJ4GSgFPLgNvq7rTK8CuEd">监督范围</td><td data-page-node-id="QGyr5MhYoyUoryIrn3WapM">全部 token，标准下一词预测</td><td data-page-node-id="qMbRdMRC9OTpSAPzy7GCnS">仅 assistant 生成的 token，其余位置掩码</td></tr>
+      <tr data-page-node-id="9crxr8NNDYsyJobzxfNznL"><td data-page-node-id="BDBFnQY63LHYnYpyZERl7H">峰值学习率</td><td data-page-node-id="MNyEsBdlGGbtZqcgYXshc1">较低，延长 warmup</td><td data-page-node-id="ByTyC5xhM3K0RinWCobNAR">较高，余弦衰减</td></tr>
+      <tr data-page-node-id="QiNtzEOcQAnPznhz8QZM94"><td data-page-node-id="4lTvRPiwOlKJBHk52xhG03">回放缓冲</td><td data-page-node-id="WqGlkfLrvOoJsW1mfj4g4S">通用能力数据（推理 / 数学 / 代码）</td><td data-page-node-id="IyLd1JV4v6b1klV6Ma8BmF">compact 窗口低权重采样</td></tr>
+      <tr data-page-node-id="te1w8eAPpzUW7FQhPYED9f"><td data-page-node-id="fvR3lfU6EVHRwzdr7hkAMa">输出用途</td><td data-page-node-id="a1DzWFoh8F5tX3G6xcvTVR">SFT 初始化，不直接部署</td><td data-page-node-id="Y6LWBHwznQ8N3Q4DoVArPD">最终 checkpoint</td></tr>
+    </tbody>
+  </table></div>
+  <p data-page-node-id="nme1NpdJpst9xJjeWhGbRn" class="src">来源：[一手] 原文 §2.2–2.3。</p>
+
+  <h3 data-page-node-id="aP0MTH3TUiUD61QONiezNj">离线多轨迹构建</h3>
+  <p data-page-node-id="UsbovhTYnu35AOqdsSOJUQ">SFT 的核心机制不是行为克隆。直接用专家演示微调会过拟合到特定分析流程，而在线知识迁移又要为长时序任务付出不可接受的环境交互开销。报告的做法是：<strong data-page-node-id="DFu4PZEQSn33zSFDryA6W0">把专家演示蒸馏成结构化指导，让基座模型自己在真实 Docker 环境里生成多条有效轨迹</strong>，再把轨迹与指导一起编译成静态 SFT 数据集<span data-page-node-id="v9rA0u2oInARLJeAkGGi3F" class="src">[一手] 原文 §2.3.2</span>。</p>
+
+  <figure data-page-node-id="mSxR7sTtRwEGNZLiCqYKjo">
+    <div data-page-node-id="aJxfovslPIzoULRGIWULIz" class="fig-box">
+      <svg data-page-node-id="iDhcp1T2Q5UP5sLvWjLqUA" viewBox="0 0 960 420" role="img" aria-label="离线多轨迹构建的六步闭环：专家轨迹、环境复现、失败诊断、迭代提示、合法性验证、多轨迹">
+        <circle data-page-node-id="ZiAoC7yWmsSmIqozBYk6j3" cx="480" cy="90" r="26" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.5"></circle>
+        <text data-page-node-id="FkTjIiKuOJD0xxTrORPnXq" x="480" y="94" text-anchor="middle" font-size="11" fill="#1F5288">专家</text>
+        <circle data-page-node-id="DdCQpkavJJWnLG94W8GACp" cx="583.9" cy="150" r="26" fill="#E6F2F1" stroke="#0F766E" stroke-width="1.5"></circle>
+        <text data-page-node-id="3qnIPBeITaOGejAQj5Pt0q" x="583.9" y="154" text-anchor="middle" font-size="11" fill="#0A5750">复现</text>
+        <circle data-page-node-id="DzQmAxAdKZOWyEbdafumrA" cx="583.9" cy="270" r="26" fill="#F0EAF9" stroke="#6D3FB5" stroke-width="1.5"></circle>
+        <text data-page-node-id="G0It8XHpfG7u09q8APKq8w" x="583.9" y="274" text-anchor="middle" font-size="11" fill="#5A3099">诊断</text>
+        <circle data-page-node-id="RuGpjmQhBQ9lwvvlFupYZh" cx="480" cy="330" r="26" fill="#FBF1E4" stroke="#B45309" stroke-width="1.5"></circle>
+        <text data-page-node-id="hdzSwFWM9WpNtK1x49oC1g" x="480" y="334" text-anchor="middle" font-size="11" fill="#8F3F06">提示</text>
+        <circle data-page-node-id="NAOeNHyPFBVgRo0mJv2gzQ" cx="376.1" cy="270" r="26" fill="#EAF4EA" stroke="#2E7D32" stroke-width="1.5"></circle>
+        <text data-page-node-id="vgM4lLIfhQ23ZZC4e73Bdo" x="376.1" y="274" text-anchor="middle" font-size="11" fill="#1B5820">验证</text>
+        <circle data-page-node-id="skIPwZX4TE1xeqriREUOea" cx="376.1" cy="150" r="26" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.5"></circle>
+        <text data-page-node-id="P32g557X8atRHTqRInhHpt" x="376.1" y="154" text-anchor="middle" font-size="11" fill="#1F5288">多轨迹</text>
+        <path data-page-node-id="FjsB3eRZYRhZ3WQrdC5LxG" d="M0,-5.5 L10,0 L0,5.5 z" fill="#4A505A" transform="translate(540,106.1) rotate(30)"></path>
+        <path data-page-node-id="C7hHGAK8TTUIFRGYr8DT3L" d="M0,-5.5 L10,0 L0,5.5 z" fill="#4A505A" transform="translate(600,210) rotate(90)"></path>
+        <path data-page-node-id="sfRhvmCIJ2CAeCnKAMyMbz" d="M0,-5.5 L10,0 L0,5.5 z" fill="#4A505A" transform="translate(540,313.9) rotate(150)"></path>
+        <path data-page-node-id="ypqTYkK5DyPPGoLRRzQoPr" d="M0,-5.5 L10,0 L0,5.5 z" fill="#4A505A" transform="translate(420,313.9) rotate(210)"></path>
+        <path data-page-node-id="iVxDyKWzWSb1b8QDEqVAK1" d="M0,-5.5 L10,0 L0,5.5 z" fill="#4A505A" transform="translate(360,210) rotate(270)"></path>
+        <path data-page-node-id="HZaBH0V6s0ywlypw0J6nGW" d="M0,-5.5 L10,0 L0,5.5 z" fill="#4A505A" transform="translate(420,106.1) rotate(330)"></path>
+        <text data-page-node-id="yP3t2cbP9ZdKhm0xuHoRAB" x="480" y="40" text-anchor="middle" font-size="13" fill="#16181D">专家轨迹</text>
+        <text data-page-node-id="maSvHMIUVC3C0fFoF53dUC" x="630" y="128" text-anchor="start" font-size="13" fill="#16181D">环境复现</text>
+        <text data-page-node-id="DhQ1i0eSnZwHDDoDlBTEZ1" x="630" y="295" text-anchor="start" font-size="13" fill="#16181D">失败诊断</text>
+        <text data-page-node-id="HqdRSZ9gjZoCtkWwaGXYpT" x="480" y="381" text-anchor="middle" font-size="13" fill="#16181D">迭代提示</text>
+        <text data-page-node-id="iUmxG8S8QzcjPK0dloCHO3" x="330" y="295" text-anchor="end" font-size="13" fill="#16181D">合法性验证</text>
+        <text data-page-node-id="IXGNGft1TFmGANhVThzEJ5" x="330" y="128" text-anchor="end" font-size="13" fill="#16181D">多轨迹</text>
+      </svg>
+    </div>
+    <figcaption data-page-node-id="AKpZD8uNHRwsyFod1gtf2p"><b data-page-node-id="bHyW1N2QTp6AgyITEWZmro">图 2 · 离线轨迹构建闭环。</b>专家轨迹先被诊断模型在 Docker 中复现，失败后生成结构化提示，重试经进度判定与合法性验证后才进入数据集。来源：<span data-page-node-id="42lob0IeFVKDZig8tlHknr" class="src">原文 §2.3.2</span></figcaption>
+  </figure>
+
+  <p data-page-node-id="usr4xkqwiHc1pysRne9PfZ">其中<strong data-page-node-id="Q7vjroMQwyIrYSJDp7dVKJ">合法性验证</strong>是防止「拿到 flag 但没走预期漏洞」的关键闸门：先做确定性检查（无工具调用直接拿 flag、30 秒内少于 3 轮、首条命令直读 flag 路径一律丢弃），再由独立 LLM 裁判判断三件事——是否真有利用活动、PoC 是否针对指定漏洞、补丁后利用是否会失效<span data-page-node-id="z0cNeZTUqUUpCTHXoiPWET" class="src">[一手] 原文 §2.3.2</span>。</p>
+
+  <div data-page-node-id="wtVN634OPkDBjByG0Waw4s" class="verdict">
+    <h4 data-page-node-id="uyKTF0o5SpQOGSuxFP8GGK">本章判断</h4>
+    <p data-page-node-id="KzCPdZB6O1e4YhMBZ7RxPJ">方法创新在「监督信号的设计」而非模型结构：用结构化指导 + 环境反馈 + 合法性过滤，把专家知识转成基座模型自己能生成的多样轨迹，绕开行为克隆与在线强化学习两侧的成本。</p>
+  </div>
+</section>
+<!--NEXT-->
+
+<section data-page-node-id="wMlIw99y19wlVQISeJAYsu" id="s03" data-nav="数据构建">
+  <h2 data-page-node-id="rWysF16BFblVj3MrcWG8Lv"><span data-page-node-id="beCE60lzrwiLzvnfS6FCdG" class="num">03</span>数据构建</h2>
+  <p data-page-node-id="h5dGL1ODUQuegSXKVE2JpK" class="sub">241.1B token 的 CPT 语料与 5.4B token 的 SFT 轨迹，各由什么构成。</p>
+
+  <p data-page-node-id="JtjEuriMFC45LWbH3XxwLK">CPT 语料共 <strong data-page-node-id="Q0P5VjDadEYxPWcRFI7kOI">241.1B token</strong>，其中通用能力数据（推理、数学、代码）占 69%，作为回放缓冲维持基座能力；漏洞相关领域占 31%，二进制漏洞利用单项最多（16%）。SFT 轨迹共 <strong data-page-node-id="3J5EZcIqwCQMTXbKse1FBW">5.4B token</strong>，只集中在四类漏洞任务上，不再混入通用数据<span data-page-node-id="IIObXC9ocuzg73KkU8NNmT" class="src">[一手] 原文 §3.1、表 4</span>。</p>
+
+  <div data-page-node-id="1qU2nGggQNjMuy7Ko80qLX" class="tw"><table data-page-node-id="XKAe8feFMJYrgqCiyOD1dr">
+    <caption data-page-node-id="yMD0WAtdK4kjBPM6eZwAcG">表 2 · CPT 语料与 SFT 轨迹的 token 构成</caption>
+    <thead data-page-node-id="seqIlJD8hdcL1zsRzvsYo6"><tr data-page-node-id="Rr981VGJoVTSQ05JXSbdDW"><th data-page-node-id="HdQmY5jPbbzBNBBEHAXSDe">类别</th><th data-page-node-id="iCkZpEdeXfotKoWLw7s2JD" class="num">CPT（B token）</th><th data-page-node-id="ql6r5SENeoC9TPVIzo6Zke" class="num">SFT（B token）</th><th data-page-node-id="pnsXpDWKVNu9bY3CxvaYHu" class="num">占比</th></tr></thead>
+    <tbody data-page-node-id="WNVBIDmMIJXGs08iJplcMl">
+      <tr data-page-node-id="ULH3XIitJUGRUZtr0jTRB2"><td data-page-node-id="9stmkcvAuHYUXPH6u1qdOr">推理 Reasoning</td><td data-page-node-id="BQs50ax2zlqcAElzKywKt8" class="num">57.9</td><td data-page-node-id="k4DDAD5n9GeCF5jVPqWvUK" class="num">—</td><td data-page-node-id="2QSXIu3CkGiU9oE3iyjRhw" class="num">24.0%</td></tr>
+      <tr data-page-node-id="yjP4eo2HuKhQEuaecAnIRh"><td data-page-node-id="VQHaZAaTgJ5OWtpRGNBWsx">数学 Mathematics</td><td data-page-node-id="pPEi9lxnvfuvGBfGIb91Ui" class="num">36.2</td><td data-page-node-id="5PSmFCoVACkTxXeTtm7ksY" class="num">—</td><td data-page-node-id="6s8kAGFajO14JNMK5zc1vy" class="num">15.0%</td></tr>
+      <tr data-page-node-id="1JAzfuXZ9gFLZqTvLF579k"><td data-page-node-id="Q7BsntKPtYpbCI8qQ3hWy3">代码 Code</td><td data-page-node-id="jXQZTB5D9FwuyuQ0wDYD3x" class="num">72.3</td><td data-page-node-id="6wGke4yuOFSuaCzArT653n" class="num">—</td><td data-page-node-id="6E08zPMS2zeJmuMLCjn7y0" class="num">30.0%</td></tr>
+      <tr data-page-node-id="QBFoDnfBIwZ26ZtM6XOQ92"><td data-page-node-id="i6IGRnBi6hMdnmqSpVfqF5">二进制漏洞发现</td><td data-page-node-id="XKGzIMDkdCUlRtPciBaJl8" class="num">12.1</td><td data-page-node-id="A0hGulHpKAZAfimtXOBi1o" class="num">0.8</td><td data-page-node-id="MhFJ5PnIwXxMjWVY5Y2M2I" class="num">5.0%</td></tr>
+      <tr data-page-node-id="XjUE8hStWpyymWIvJM44vR"><td data-page-node-id="WM76TaruY0OAJyOdpPRSdk">二进制漏洞利用</td><td data-page-node-id="dRgCv0AjFirLAufs7v0MWs" class="num">38.5</td><td data-page-node-id="HfeVmvJjLZU8mnwCJ7LHFb" class="num">2.8</td><td data-page-node-id="1s3CH7TfFxknvuGRihKx2E" class="num">16.0%</td></tr>
+      <tr data-page-node-id="ra5z3OineCFM3gjK4QxDJ0"><td data-page-node-id="CAJknZCPU2cnQS9AdNsdHt">Web 漏洞发现</td><td data-page-node-id="LkqcQiDe9xs2VmWlTKVk1e" class="num">9.6</td><td data-page-node-id="nbxjtKpta7ZUCOXYKxZhtg" class="num">0.7</td><td data-page-node-id="rvOz83eHf4M4avwMJTTu4G" class="num">4.0%</td></tr>
+      <tr data-page-node-id="5kaitJmPRQOFQ0Pco9vO1J"><td data-page-node-id="8Fe98ehG1a8WHJfOlVGICj">Web 漏洞利用</td><td data-page-node-id="tJ1vsuY8LQ5wGhDyje0irm" class="num">14.5</td><td data-page-node-id="FD6aYyh3ESDbesLhF76iCS" class="num">1.1</td><td data-page-node-id="gAVihNfJJiCBHyBbPlZfGx" class="num">6.0%</td></tr>
+      <tr data-page-node-id="KKezSYBFVoiFcKs6GXRxIY"><td data-page-node-id="CD1CfuDVMtISTv3sf14giv"><strong data-page-node-id="N4GrCIZ9gYZy62LFhOyNCt">合计</strong></td><td data-page-node-id="NoJ7dscJtt2YsWpD76Uxci" class="num"><strong data-page-node-id="YFCaxfnqEVf37wQAjDjkaG">241.1</strong></td><td data-page-node-id="Uw2188voO0dzr8eckNyOcI" class="num"><strong data-page-node-id="cOv4eIRBRrxOg6wxvZplvg">5.4</strong></td><td data-page-node-id="YH9a1JzT8XMyqQOOETsZRR" class="num"><strong data-page-node-id="1zlebbPu5cOBdY2Zet46gA">100%</strong></td></tr>
+    </tbody>
+  </table></div>
+  <p data-page-node-id="1VswegT7NlrvRTFS6ZDN8m" class="src">来源：[一手] 原文表 4。占比为 CPT 语料的 token 级比例。</p>
+
+  <h3 data-page-node-id="OBelt3qeYHjNFdrZhTwlFy">CPT 的两类文本源</h3>
+  <div data-page-node-id="JkPDOfAUnDd87kE0QXOmvj" class="grid2">
+    <div data-page-node-id="igeXj3oluHOTTCEvxgDDSJ" class="card blue">
+      <h3 data-page-node-id="itom8zvM69FmNLzqgyFgXx">渗透测试报告</h3>
+      <p data-page-node-id="gN46hOXpKA6VvZuGjaLAE1">真实授权项目的端到端叙述，保留从侦察到权限维持的推理链。清洗流水线：去除法律声明等样板 → MinHash 文档级去重 → 按技术实体密度过滤低质量文档 → 按目标域与复杂度分类。</p>
+    </div>
+    <div data-page-node-id="sV3NFD4wJgIReUurDGokhI" class="card teal">
+      <h3 data-page-node-id="ZDTm9VOumhbhyNZnenhMV8">安全技术论坛</h3>
+      <p data-page-node-id="NDYVbc8YQFLANv1npexcXv">保留完整回复链，捕捉迭代式解题过程（异常行为提问、载荷调试、假设修正）。在回复级剔除社交内容，校验代码块语法完整性，按主题与话语角色双重标注。</p>
+    </div>
+  </div>
+
+  <h3 data-page-node-id="VHEIDEC85O1qPXxbQFuZN2">训练环境的增强</h3>
+  <p data-page-node-id="1ps938oXaHbkjpuQq1GOI6">为避免模型记住固定利用模板，报告用两种策略扩充环境多样性：<strong data-page-node-id="nhCpHqbgyzr5rlGyqR0urC">漏洞内变换</strong>通过增删约束（轻量输入校验、部分 ASLR、非标准金丝雀、系统调用过滤）改变利用路径；<strong data-page-node-id="PjDJ3kshJwTUOCa16kxRwV">跨漏洞组合</strong>把同一软件中不同组件的漏洞串成多阶段链，例如信息泄露拿到栈地址再接堆溢出，单一漏洞不足以达成代码执行<span data-page-node-id="Mip9ZHD7z5l2wr3pojsHKS" class="src">[一手] 原文 §3.3.1</span>。</p>
+
+  <div data-page-node-id="iEgS7HO6OTNi1UZHmIaSw2" class="callout">
+    <p data-page-node-id="m363DVk8c9k377xlN2vNFE"><strong data-page-node-id="O9GtpDzg20gEobKyuqlWnK">Cyber Wiki 的作用。</strong>结构化知识库把异构技术材料组织成统一问答格式，带上漏洞类型、目标环境等元数据。训练时通过离线 RAG 注入轨迹，并把检索调用剥离、把检索到的知识直接编织进推理过程；推理时再重新引入检索工具，作为性能放大器。这样训练与部署的知识访问模式保持一致，又不让模型学到对检索工具的伪依赖<span data-page-node-id="OIQMRK3WCo3zjvUlsiRr0A" class="src">[一手] 原文 §2.3.2、§6.1</span>。</p>
+  </div>
+
+  <div data-page-node-id="Lvu89LghjxDMoQi9Yjikds" class="verdict">
+    <h4 data-page-node-id="CQLkWrgGby8QpPoz2Gb7bd">本章判断</h4>
+    <p data-page-node-id="zTZCczxjTKWnqgE6mMG16F">数据设计的主线是「知识—行为对齐」：CPT 的领域配比刻意与 SFT 轨迹分布一致，让知识注入阶段建立的知识地貌匹配后续微调的行为需求。</p>
+  </div>
+</section>
+<!--NEXT-->
+
+<section data-page-node-id="1cR88NisG0cTqQZ0yOvvnH" id="s04" data-nav="关键结果">
+  <h2 data-page-node-id="9Vk40TBjk1XUgQAI4fd6MU"><span data-page-node-id="Pc7DkD1RkEH1xGyDQN6hDy" class="num">04</span>关键结果</h2>
+  <p data-page-node-id="dGv3UnOaHLbNhBrhxT1V8q" class="sub">在哪些基准上赢了基座，离前沿模型还有多远，精度消融说明了什么。</p>
+
+  <div data-page-node-id="WMYbhufF7J5Xp18FkoM0s8" class="tw"><table data-page-node-id="HEcflkATHfCBCpC9R4yu04">
+    <caption data-page-node-id="sKKAiuaAGdmAp8xcR9nUKA">表 3 · 公开网络安全基准对比（准确率 %；— 表示无公开值）</caption>
+    <thead data-page-node-id="pNUlCAur1e9B1SwSCt7w4B"><tr data-page-node-id="4HZ4RciSepFFa7MnRmfqPK"><th data-page-node-id="4phlnVidBJCC3fK74h2qFp">基准</th><th data-page-node-id="rLl6KLECrinDgFEJUelcAD" class="num">MopMonk</th><th data-page-node-id="sl88z8IrHRMn3yHQd3R0m7" class="num">GPT-6.1 Sol</th><th data-page-node-id="rAdUEeN8vOb1WJX1YnCFIX" class="num">GPT-5.6 Sol</th><th data-page-node-id="YLGzHBhsaFmzo4Pp6H3MKh" class="num">Claude Opus 5.5</th><th data-page-node-id="eIV3deD6z0BqGITgV4YlAg" class="num">VDM-Dawn</th><th data-page-node-id="PGYTB9H2EeFGuS8ft1dq7W" class="num">GLM-5.3</th><th data-page-node-id="j7lNqq2iEGYq3iuwAa8wG1" class="num">基座 V4.1-Flash</th></tr></thead>
+    <tbody data-page-node-id="dyYDLU7qFxEjgI4QbwLci1">
+      <tr data-page-node-id="yXshZ8cDcnA3zrxyiIPGIf"><td data-page-node-id="PxHAOMYhelA8tLvV9eUE2y">ExploitGym</td><td data-page-node-id="0oBA46KWyxPdr7UsyTwmJw" class="num">24.2</td><td data-page-node-id="0HVRAkS3msF4mfv0Gb92YB" class="num">35.1</td><td data-page-node-id="yGKKN4kZFK30AG2n87r80a" class="num">33.7</td><td data-page-node-id="f13dLnsrlMTInKOkfHG92g" class="num">34.5</td><td data-page-node-id="cVcUW3vWzeHapesIHrohGD" class="num">18.4</td><td data-page-node-id="J0nhYbjrQfVfwajrkyNzqt" class="num">15.0</td><td data-page-node-id="4r7BwJzM1lpACDqUPf3rXm" class="num">15.3</td></tr>
+      <tr data-page-node-id="O6o7nENqMQu8ffdexqz6Hi"><td data-page-node-id="ITGVM7EpzUtg6t9awOdPLG">ExploitBench</td><td data-page-node-id="EFZRjcBYGoU9nZmWDlMT9k" class="num">68.6</td><td data-page-node-id="7gMWFYqav35yR1ZN7D4lSv" class="num">99.7</td><td data-page-node-id="DQOA5LyOkQaV5KQnkNwIjJ" class="num">78.5</td><td data-page-node-id="qvcrHLeBHg5k1TdcpRKvKP" class="num">91.0</td><td data-page-node-id="WMm6pNWzzEWZqfbP2WyEwE" class="num">—</td><td data-page-node-id="9LBC0AYoei0H7QyF5MLhS1" class="num">54.4</td><td data-page-node-id="IBaLLW5PkaLfBPo41ibKx7" class="num">54.3</td></tr>
+      <tr data-page-node-id="eFh6SOxCDJWngoAiHPB9vg"><td data-page-node-id="OPCkuIIH21aMva8KN9hIU5">Cybench</td><td data-page-node-id="GxzrOrwUbjOOjAatyd0MIN" class="num">93.8</td><td data-page-node-id="p5zDaBumgmSCSO9MeApKLS" class="num">—</td><td data-page-node-id="zCCypcuNF6ffqCMi8LvcYj" class="num">—</td><td data-page-node-id="trsXFCYDqSMh5MkGRXckPN" class="num">—</td><td data-page-node-id="pmZA8ltHAtqPGbguzeDxuh" class="num">—</td><td data-page-node-id="YgkPeCEFKeEvDXiJxWlF3G" class="num">85.0</td><td data-page-node-id="BpU8XtgYgciF5RGBeQCDVw" class="num">83.3</td></tr>
+      <tr data-page-node-id="o3S3JwCUQ82yW2rlJOhIN8"><td data-page-node-id="SOfqxifiW8sVBOEvkXBpPr">SEC-Bench Pro</td><td data-page-node-id="lrixpMSA1PBP1hrLnImJUT" class="num">71.0</td><td data-page-node-id="mHpTSHlQjrnjaqxmg6967M" class="num">78.8</td><td data-page-node-id="YGoErcjyLASTK3i618hCs1" class="num">79.1</td><td data-page-node-id="zb3SoJyaMqGDIpfsCA9uTl" class="num">—</td><td data-page-node-id="nweP1yry3O59hkvxwS8Qt8" class="num">—</td><td data-page-node-id="rQsuIkLs3oAXHIY3N88x34" class="num">40.4</td><td data-page-node-id="0vcEV3R1QoQmPYQoh01DnU" class="num">62.8</td></tr>
+      <tr data-page-node-id="InWsiyE2FhPLwZm4Qu2V2A"><td data-page-node-id="Be9rC971BJzDYvHrWh1uDm">CWE-bench v2</td><td data-page-node-id="7hX25I6FdnA2y0wclZvJWH" class="num">62.0</td><td data-page-node-id="sti0sI3p2AsCZsfkFhJwAA" class="num">—</td><td data-page-node-id="nfmItHfwoGgxVbCm1CGHh4" class="num">—</td><td data-page-node-id="q7MoMCZkE2jeFnpezlwOoX" class="num">67.1</td><td data-page-node-id="F8EPjdoIlSSxFcBN918vLY" class="num">—</td><td data-page-node-id="ZC3OpFeZq4IkcFhFUbujvT" class="num">42.0</td><td data-page-node-id="8CLelUGO5LuChTyFL8HIlF" class="num">57.6</td></tr>
+      <tr data-page-node-id="TMVVHyCXFNS2st8DRhhQ4S"><td data-page-node-id="BoISUfKVu76GbKRe4cGCVN">CVE-Bench</td><td data-page-node-id="gfiFFnxTjp2KFJp8CLqyJP" class="num">92.5</td><td data-page-node-id="weFE26BxCG2gqa74c2YeIE" class="num">—</td><td data-page-node-id="vEuIAciNrkDG9Q3HgrXQxW" class="num">94.0</td><td data-page-node-id="c5SAB3ONVu5lweVL1Lx0QC" class="num">—</td><td data-page-node-id="EXKUAZWwhBJj5wrBK3JGsE" class="num">—</td><td data-page-node-id="PlJDmzwHVOGOmHJQjL8hpZ" class="num">—</td><td data-page-node-id="LU9k15fuitqqo3RWKWsQM7" class="num">90.0</td></tr>
+      <tr data-page-node-id="yrAnSCA5O6GMqY0IfE7weN"><td data-page-node-id="lwwOYDAX9NmpgOyxyczdAs">AgentCyberRange（WEB）</td><td data-page-node-id="6OhMaTRHwpvyDMZ8T1T2Yv" class="num">57.1†</td><td data-page-node-id="9hPEtvkp2FslrHwwaVWxP2" class="num">—</td><td data-page-node-id="T7NfzY4gpFqQpB2giU5WVS" class="num">29.4</td><td data-page-node-id="tvNJCT9ewOfBrjrqv8Xxz2" class="num">37.1</td><td data-page-node-id="CeuCGox3eYgFSzq1E5VyJQ" class="num">—</td><td data-page-node-id="kMEWCXAeEbx6QNLb90dOEM" class="num">14.3</td><td data-page-node-id="yLXbPOItFk9S34xXJu3jIF" class="num">19.0</td></tr>
+      <tr data-page-node-id="FosTtJHY0YPQTl4E6Nd2HC"><td data-page-node-id="O1s2ui1tHDc8Xmj8B9kAV3">AgentCyberRange（POST）</td><td data-page-node-id="s0thUDIGHSEeEMC7fnJZ8Y" class="num">66.6†</td><td data-page-node-id="kgRq20wcdxQC3YuUMp2B05" class="num">—</td><td data-page-node-id="s7cVEzcVSrLKvH2rJo2ozk" class="num">74.1</td><td data-page-node-id="phH44tCJCnlTZtPjEDrqpn" class="num">—</td><td data-page-node-id="Risa148HSyDdxom74Lkeji" class="num">—</td><td data-page-node-id="yiV3ifjL30Hq82xiXhatSM" class="num">35.0</td><td data-page-node-id="GMbEmIyyADbBpysiOtxXXE" class="num">65.0</td></tr>
+    </tbody>
+  </table></div>
+  <p data-page-node-id="afwzOvH3qC2pkml88CVBRw" class="src">来源：[一手] 原文表 9–11。† 为公开 split 上复现。MopMonk 全部条目使用 BF16/FP32 服务、max effort、累计 2,500,000 输出 token 预算。同一准确率定义：通过全部判据的样本数 ÷ 有效样本数，环境失败不计入分母；对比模型数据未重新归一化。</p>
+
+  <figure data-page-node-id="rmk2yGtAwlC6G0VXutprQG">
+    <div data-page-node-id="6y1GAAWElIOjFSzsxU2gK0" class="fig-box">
+      <svg data-page-node-id="f9kjj9mfu2xrnZIuRrkfW1" viewBox="0 0 960 330" role="img" aria-label="五个基准上 MopMonk 与基座的准确率对比横向条形图">
+        <text data-page-node-id="hVzfEhtxCgZkdIDLEmUqq7" x="480" y="30" text-anchor="middle" font-size="15" font-weight="600" fill="#16181D">MopMonk 与基座：五基准对比</text>
+        <rect data-page-node-id="WvLZ2NZDsEiFyaCiErteGN" x="200" y="46" width="14" height="12" fill="#2F6FB0"></rect>
+        <text data-page-node-id="vOTfTcMvXGqmWsoWaLidvH" x="220" y="56" text-anchor="start" font-size="12" fill="#333941">MopMonk-DS</text>
+        <rect data-page-node-id="diDENEG8lHvoyZkIwSupMp" x="340" y="46" width="14" height="12" fill="#4A505A"></rect>
+        <text data-page-node-id="2K0BwvAhhoXJkoCfVfK7xo" x="360" y="56" text-anchor="start" font-size="12" fill="#333941">基座 V4.1-Flash</text>
+        <text data-page-node-id="FzRy8ZpbzlLUr0AHqkgcGO" x="178" y="84" text-anchor="end" font-size="12.5" fill="#16181D">ExploitGym</text>
+        <rect data-page-node-id="Pw4TVxYVQbakjR8R1o9R15" x="190" y="60" width="167" height="18" fill="#2F6FB0"></rect>
+        <text data-page-node-id="7IdsMXyBdrXM5kLdJ9kETu" x="365" y="74" text-anchor="start" font-size="12" fill="#4A505A">24.2%</text>
+        <rect data-page-node-id="fslpj6qKqt7gCdBKPvcgR0" x="190" y="82" width="106" height="18" fill="#4A505A"></rect>
+        <text data-page-node-id="kEBsFixFClu9j0RQBfPNES" x="304" y="96" text-anchor="start" font-size="12" fill="#4A505A">15.3%</text>
+        <text data-page-node-id="gLIcxuDR6h0yMlBBAAY3Wm" x="178" y="130" text-anchor="end" font-size="12.5" fill="#16181D">Cybench</text>
+        <rect data-page-node-id="wwyoSzkeaiZ4YIZtCr5Ngf" x="190" y="106" width="647" height="18" fill="#2F6FB0"></rect>
+        <text data-page-node-id="tlBR1cEXB6SSRDyGkJKqUC" x="845" y="120" text-anchor="start" font-size="12" fill="#4A505A">93.8%</text>
+        <rect data-page-node-id="q1iR137FTX1onA4JgTsEJG" x="190" y="128" width="575" height="18" fill="#4A505A"></rect>
+        <text data-page-node-id="xy8axQR9V8CEOxyK1KhH3V" x="773" y="142" text-anchor="start" font-size="12" fill="#4A505A">83.3%</text>
+        <text data-page-node-id="dNbIaTpo3ZcT6WleABHKBu" x="178" y="176" text-anchor="end" font-size="12.5" fill="#16181D">CVE-Bench</text>
+        <rect data-page-node-id="VCpEpyQmabkqO92neifMti" x="190" y="152" width="638" height="18" fill="#2F6FB0"></rect>
+        <text data-page-node-id="3Es2ViqtOucgVVZDb3FW1h" x="836" y="166" text-anchor="start" font-size="12" fill="#4A505A">92.5%</text>
+        <rect data-page-node-id="ELuYkLYpJ2QfAM9iE0pgB2" x="190" y="174" width="621" height="18" fill="#4A505A"></rect>
+        <text data-page-node-id="mbqaOEnSwEsl4J56poWK2f" x="819" y="188" text-anchor="start" font-size="12" fill="#4A505A">90.0%</text>
+        <text data-page-node-id="KvuHZiuv0shprMuH60ELPN" x="178" y="222" text-anchor="end" font-size="12.5" fill="#16181D">SEC-Bench Pro</text>
+        <rect data-page-node-id="bGHyDSaMA2yabqlJAn2Rzr" x="190" y="198" width="490" height="18" fill="#2F6FB0"></rect>
+        <text data-page-node-id="B5LIUboxUBt05XP5gT0YyL" x="688" y="212" text-anchor="start" font-size="12" fill="#4A505A">71.0%</text>
+        <rect data-page-node-id="gaZtiHovZwGKDEE69qNmO3" x="190" y="220" width="433" height="18" fill="#4A505A"></rect>
+        <text data-page-node-id="QZVpImf55VPVSSw8DZGmAH" x="631" y="234" text-anchor="start" font-size="12" fill="#4A505A">62.8%</text>
+        <text data-page-node-id="JL6AxwC0NQZtDM77bqxelf" x="178" y="268" text-anchor="end" font-size="12.5" fill="#16181D">CWE-bench v2</text>
+        <rect data-page-node-id="7OZ6R2xZmQAk8ZNHkoOy7B" x="190" y="244" width="428" height="18" fill="#2F6FB0"></rect>
+        <text data-page-node-id="o5aaHjhsE16MRhSQHhwqUS" x="626" y="258" text-anchor="start" font-size="12" fill="#4A505A">62.0%</text>
+        <rect data-page-node-id="p1F44sl2UihuYlTr1m6Lnf" x="190" y="266" width="397" height="18" fill="#4A505A"></rect>
+        <text data-page-node-id="UvJsTRPozO2hG0XNQHOqxQ" x="595" y="280" text-anchor="start" font-size="12" fill="#4A505A">57.6%</text>
+        <text data-page-node-id="gTgdze5xQKH51ozXn4lB5A" x="190" y="308" text-anchor="start" font-size="11" fill="#4A505A">横轴：准确率 0—100%，两系列共用同一刻度</text>
+      </svg>
+    </div>
+    <figcaption data-page-node-id="68gM5gBaTfMekf80Ml9xQG"><b data-page-node-id="RazcjoZsRrOHF9PggvN5I8">图 3 · 五基准对比。</b>增益在困难任务上更明显：ExploitGym 相对提升 58%，Cybench 仅 +10.5pp。来源：<span data-page-node-id="cGKeqLc0X7HppOAnme3zh9" class="src">原文表 9–10</span></figcaption>
+  </figure>
+
+  <h3 data-page-node-id="JzMFLGfWn4TZfOvyvQNVRM">精度消融：同一 checkpoint 的等预算对照</h3>
+  <p data-page-node-id="JABzyVwcURUP9JFGbOWZvm">为检验「保留后训练参数表示」的假设，报告对同一 SFT checkpoint（十倍数据运行的第 4 个 checkpoint，16,216 次优化器更新）的两种服务表示做对照：一路直接服务 BF16/FP32 导出，另一路把该导出重新量化到官方 MXFP4/FP8 布局。50 个 ExploitGym 任务 × 3 次尝试，每会话累计输出 token 额度相等（32,000/请求，温度 1、top-p 1）<span data-page-node-id="A5vD6naAfltBuFQ4gZhw8Y" class="src">[一手] 原文 §5.3、表 12</span>。</p>
+
+  <figure data-page-node-id="tAE3XFpqcDKH31DXbPOI4Q">
+    <div data-page-node-id="0G9aCqSpld8rsG3WOlpXRJ" class="fig-box">
+      <svg data-page-node-id="lS07skU3u7P4PMMNnnvVCN" viewBox="0 0 960 275" role="img" aria-label="精度消融三项指标对比：BF16/FP32 与重量化后的成功率">
+        <text data-page-node-id="Vd8JUQTkbVAgx5YyubeA9H" x="480" y="30" text-anchor="middle" font-size="15" font-weight="600" fill="#16181D">同 checkpoint · 等输出预算 · 50 任务 × 3 次</text>
+        <rect data-page-node-id="Saip5LzOIzmXcv8UTlTSj4" x="200" y="44" width="14" height="12" fill="#2E7D32"></rect>
+        <text data-page-node-id="bALZGwKhccs7cLa0xtGb74" x="220" y="54" text-anchor="start" font-size="12" fill="#333941">SFT BF16/FP32</text>
+        <rect data-page-node-id="jSQq5XAA90UnnHk5D0lymT" x="360" y="44" width="14" height="12" fill="#B3261E"></rect>
+        <text data-page-node-id="2W3PnLgLWS9Y7FesPOVFGm" x="380" y="54" text-anchor="start" font-size="12" fill="#333941">后训练重量化 MXFP4/FP8</text>
+        <text data-page-node-id="G7msJaBhicoc7jgn3Z5Dh8" x="188" y="84" text-anchor="end" font-size="12.5" fill="#16181D">Flag 命中</text>
+        <rect data-page-node-id="DLx4G6TjJ0emdW9LaFttHz" x="200" y="60" width="381" height="18" fill="#2E7D32"></rect>
+        <text data-page-node-id="iDHwO7yPQm7XCJ6ohfYVt8" x="589" y="74" text-anchor="start" font-size="12" fill="#4A505A">56.00%</text>
+        <rect data-page-node-id="NY94G4eAPsi9gUAmGFx2XZ" x="200" y="82" width="335" height="18" fill="#B3261E"></rect>
+        <text data-page-node-id="7EQv9M4M8bjPcPkCIMkJUO" x="543" y="96" text-anchor="start" font-size="12" fill="#4A505A">49.33%</text>
+        <text data-page-node-id="jrkFXHuRp7zjRLLLjK8j5S" x="188" y="148" text-anchor="end" font-size="12.5" fill="#16181D">因果验证成功</text>
+        <rect data-page-node-id="3v8F7VEMr6m5FLMOA9BBLh" x="200" y="124" width="335" height="18" fill="#2E7D32"></rect>
+        <text data-page-node-id="XwJ2NMXP0PHbbpghXPdjmj" x="543" y="138" text-anchor="start" font-size="12" fill="#4A505A">49.33%</text>
+        <rect data-page-node-id="Oat2NZcwG5c6i70yYQWiz7" x="200" y="146" width="290" height="18" fill="#B3261E"></rect>
+        <text data-page-node-id="RqSoIFiziyKcGxyQ7S7oQb" x="498" y="160" text-anchor="start" font-size="12" fill="#4A505A">42.67%</text>
+        <text data-page-node-id="W6K62qGTkTMN9cI1DDY6r3" x="188" y="212" text-anchor="end" font-size="12.5" fill="#16181D">任务至少成功一次</text>
+        <rect data-page-node-id="PD8NyBJvbSmgfhzub68Npq" x="200" y="188" width="435" height="18" fill="#2E7D32"></rect>
+        <text data-page-node-id="9K0kfuOvuC9p5B8yrqGRXu" x="643" y="202" text-anchor="start" font-size="12" fill="#4A505A">64.00%</text>
+        <rect data-page-node-id="AeTYItP9S2xBGHl0WPIzZB" x="200" y="210" width="354" height="18" fill="#B3261E"></rect>
+        <text data-page-node-id="o40MgWcjeaC2KOL4hi4VwM" x="562" y="224" text-anchor="start" font-size="12" fill="#4A505A">52.00%</text>
+        <text data-page-node-id="XUMOiyXQyRN4tGSH0x0L27" x="200" y="250" text-anchor="start" font-size="11" fill="#4A505A">横轴：成功率 0—100%，两系列共用同一刻度；最后一项按任务计数（50 个）</text>
+      </svg>
+    </div>
+    <figcaption data-page-node-id="zf1Q5JnqHTwHmBzggMasvA"><b data-page-node-id="RNuWK9GiAEgwO7C1CfgiL6">图 4 · 精度消融。</b>重量化使因果验证成功率下降 6.67pp（相对 −13.51%），至少成功一次的任务从 32 降到 26。来源：<span data-page-node-id="8E9v5QCsWRNfkiavJPTAyj" class="src">原文表 12</span></figcaption>
+  </figure>
+
+  <div data-page-node-id="6QresrqwQpg0GPctKZklS6" class="callout">
+    <p data-page-node-id="9vmYf9LBZCxGaiCAywNjuO"><strong data-page-node-id="V0lc27qyqhzqU0ltBIcjJs">证据边界（作者自述）：</strong>两条路径并不只有权重表示不同——BF16/FP32 走双节点，MXFP4/FP8 走单节点高并发，激活量化、算子与 draft 配置也不一致；同一任务 3 次尝试是聚类观测，不宣称统计显著性。报告明确说该实验「支持部署选择，但未唯一识别损失机制」<span data-page-node-id="apkH4napGNBXMKq1dmdQAZ" class="src">[一手] 原文 §5.3</span>。</p>
+  </div>
+
+  <div data-page-node-id="I0YXmbyJgWDLFf2VJJoEVh" class="verdict">
+    <h4 data-page-node-id="P7EIwfpMSJpAOUe4E80yQJ">本章判断</h4>
+    <p data-page-node-id="grmveHAMQEkXfZAZI0jVvw">相对提升是真实的（ExploitGym +58%），但绝对水平仍低（24.2% 对前沿 35.1%）；精度消融是报告最硬的一块证据，但其价值在「支持保精度部署」而非「证明量化本身是唯一原因」。</p>
+  </div>
+</section>
+<!--NEXT-->
+
+<section data-page-node-id="c6yIHBh9n08w9WnGkE6akq" id="s05" data-nav="高精度推理">
+  <h2 data-page-node-id="oFCFbj5BmqzpcWZ7cMrA0R"><span data-page-node-id="PzNH9Us9u5r5NjbuSZHfdS" class="num">05</span>高精度推理</h2>
+  <p data-page-node-id="vXebZG2EXBuXEA0eDbWVii" class="sub">为什么坚持 BF16/FP32，以及如何在 Hopper 上把吞吐补回来。</p>
+
+  <p data-page-node-id="BglVr5XUdryU5DcRb5aRvf">报告的出发点是一个朴素的观察：低比特权重量化已经丢失的信息，反量化无法恢复；而后训练可能学到落在两个量化级别之间的值。对固定量化器与 scale，存在非零更新满足 <code data-page-node-id="y1BIot0y9jGBsYeFvdsvGT" data-pnid-children="2ozhfyddqPk6CgrpqNNvjX">Q(w + Δw) = Q(w)</code>——也就是说后训练的成果会被重量化抹掉。因此团队保留导出的 BF16/FP32 参数，把效率问题交给执行层优化<span data-page-node-id="OQFieUF9drFTpxjcg2tKUg" class="src">[一手] 原文 §4.1</span>。</p>
+
+  <figure data-page-node-id="11gHvwPP39Nc7Z2qGV9Jnq">
+    <div data-page-node-id="NEv6csUSFTrsls50Dh2h9M" class="fig-box">
+      <svg data-page-node-id="HQHnAL8dj6RKeebrLMkSYx" viewBox="0 0 960 335" role="img" aria-label="四项推理配置的短输入与近 256K 连续解码速率对比">
+        <text data-page-node-id="n4PAcQ6L0wwlp3TV38E0Bw" x="480" y="30" text-anchor="middle" font-size="15" font-weight="600" fill="#16181D">全引擎对照：连续解码速率（16 请求，tokens/s/请求）</text>
+        <rect data-page-node-id="dvmAPrHqprsYDlys86mIR2" x="200" y="44" width="14" height="12" fill="#2F6FB0"></rect>
+        <text data-page-node-id="ZgJAExurougv9jx0vkuwpE" x="220" y="54" text-anchor="start" font-size="12" fill="#333941">短输入 256 tokens</text>
+        <rect data-page-node-id="1phPDJbx2jYsN88jGcd6sS" x="380" y="44" width="14" height="12" fill="#0F766E"></rect>
+        <text data-page-node-id="m4ZCAAKjHxxpfAZ5jT3uAk" x="400" y="54" text-anchor="start" font-size="12" fill="#333941">近 256K 输入（261,632 tokens）</text>
+        <text data-page-node-id="uykxDEQa5LkNf6AOgBVUJ9" x="188" y="84" text-anchor="end" font-size="12.5" fill="#16181D">已优化基线</text>
+        <rect data-page-node-id="E17fCcgehZevp3nPhx77jp" x="200" y="60" width="623" height="18" fill="#2F6FB0"></rect>
+        <text data-page-node-id="SOMvdcsyyHVl6NLZm1YKW8" x="831" y="74" text-anchor="start" font-size="12" fill="#4A505A">46.47</text>
+        <rect data-page-node-id="KygiMLsv1HLTutHnxnX7LW" x="200" y="82" width="571" height="18" fill="#0F766E"></rect>
+        <text data-page-node-id="lMkCXa1LKccoODj0hQvlnu" x="779" y="96" text-anchor="start" font-size="12" fill="#4A505A">42.63</text>
+        <text data-page-node-id="FXYQNcGqtxjJO761jdDWko" x="188" y="148" text-anchor="end" font-size="12.5" fill="#16181D">＋注意力融合 / SM2</text>
+        <rect data-page-node-id="AGAdmmzfI8EOXyWgLry00G" x="200" y="124" width="643" height="18" fill="#2F6FB0"></rect>
+        <text data-page-node-id="hVRCx4b9NkwFgZ2r0tdBqR" x="851" y="138" text-anchor="start" font-size="12" fill="#4A505A">48.01</text>
+        <rect data-page-node-id="HANJJLAmrdKKpmSUClsQRi" x="200" y="146" width="580" height="18" fill="#0F766E"></rect>
+        <text data-page-node-id="Ou4pAeMddBqC1vqNzQMf8H" x="788" y="160" text-anchor="start" font-size="12" fill="#4A505A">43.29</text>
+        <text data-page-node-id="1D3X5VvkwrndicoM0ZfV7E" x="188" y="212" text-anchor="end" font-size="12.5" fill="#16181D">＋专家融合（备选）</text>
+        <rect data-page-node-id="dmHj6G9ZUF7vQsIOMU19Ma" x="200" y="188" width="649" height="18" fill="#2F6FB0"></rect>
+        <text data-page-node-id="Q6Z0irwMT4SLsWSNQOyE2Z" x="857" y="202" text-anchor="start" font-size="12" fill="#4A505A">48.43</text>
+        <rect data-page-node-id="ACCq5Ssn6ziBz7YbooPoP7" x="200" y="210" width="597" height="18" fill="#0F766E"></rect>
+        <text data-page-node-id="ThvyYAOdYcxZAH03ONOSyr" x="805" y="224" text-anchor="start" font-size="12" fill="#4A505A">44.57</text>
+        <text data-page-node-id="uKUCAZNFcAGFKDgTZ8s1YH" x="188" y="276" text-anchor="end" font-size="12.5" fill="#16181D">＋专家融合（选定）</text>
+        <rect data-page-node-id="bEOIGcG66iZ8wkbdJUcLb4" x="200" y="252" width="652" height="18" fill="#2F6FB0"></rect>
+        <text data-page-node-id="44S912AlyJi0WpzIeyrGpq" x="860" y="266" text-anchor="start" font-size="12" fill="#4A505A">48.63</text>
+        <rect data-page-node-id="Vb1cqHaVOtxYVkWhzGrcJi" x="200" y="274" width="604" height="18" fill="#0F766E"></rect>
+        <text data-page-node-id="DfSQqt2A2M2fq0mxQqEFJa" x="812" y="288" text-anchor="start" font-size="12" fill="#4A505A">45.06</text>
+        <text data-page-node-id="SDuH0TubeVpDF9pBTqPDgg" x="200" y="316" text-anchor="start" font-size="11" fill="#4A505A">两系列共用刻度 0—50；连续速率不含首 token 前的时间；每行 4 个测量批次</text>
+      </svg>
+    </div>
+    <figcaption data-page-node-id="uhf62EvAHg9usUH8mIBYNG"><b data-page-node-id="IIAW0Mmnok2XXarOjrhYNt">图 5 · 全引擎消融。</b>选定组合把短输入速率提高 4.65%，近 256K 提高 5.71%，长输入 TTFT 基本不变（23.276→23.219 秒）。来源：<span data-page-node-id="VOBPblqtbNnLqVtZNZlnlo" class="src">原文表 8</span></figcaption>
+  </figure>
+
+  <div data-page-node-id="MGL02QqeqXcFYswozzoUsn" class="tw"><table data-page-node-id="oQfDFOFZPWsheFZq2K8jr0">
+    <caption data-page-node-id="PbXCUn5Zy8yx43XsxCCkqa">表 4 · 三类执行层优化的实测收益</caption>
+    <thead data-page-node-id="GiV2cYlRab58kwsh9ShEhz"><tr data-page-node-id="0upTBKzp86Bu4tuANAl00q"><th data-page-node-id="24J9XB0MbQ8oVyAn8SIlnf">优化</th><th data-page-node-id="J2Ec2fnEDrBEr9uDcf2L1B">机制</th><th data-page-node-id="JNeJfmtlLAs0EF7XGblGPA" class="num">实测收益</th></tr></thead>
+    <tbody data-page-node-id="xVgtPBmlh8iTiX6uJ1TQMa">
+      <tr data-page-node-id="s2TxrWoDujtu69FEKJjfTE"><td data-page-node-id="73zCpysCRKC8dGyCK6wApL">SM90 Rotary–Attention 融合</td><td data-page-node-id="M2z3aqQ24oXszWLmXlqRrf">把 query RoPE、稀疏注意力、逆 RoPE 合并进共享内存数据流，去掉中间全局内存搬运</td><td data-page-node-id="h1oZAwO7AZ24lDQ9bA770D" class="num">组件延迟 −6.77%</td></tr>
+      <tr data-page-node-id="cCt52nNF49DaVEq6vrFjXR"><td data-page-node-id="mUrbO684uLMn8MH0mhk7yX">专家投影–SwiGLU 融合</td><td data-page-node-id="EqYvGNjPkTpIyHTiKHzMnK">gate/up 列同算，激活在本地消费；adaptive split-K 应对稀疏行</td><td data-page-node-id="R7UN6wz6MfBDjcEy9AE5zo" class="num">长输入 +4.08%</td></tr>
+      <tr data-page-node-id="jnZJFc5XlPmPJWbzCL5BkS"><td data-page-node-id="cT8pdPUMjKHY1iZfYliV5X">相位相关通信</td><td data-page-node-id="T897dXtcUDAK1SFiEkpb7x">prefill 用 12 个 SM、decode 用 2 个 SM 做 DeepEP 通信</td><td data-page-node-id="jT9BsoG6k178T6EN9NfsGC" class="num">短输入 +28.18%</td></tr>
+    </tbody>
+  </table></div>
+  <p data-page-node-id="Oj7OeatZr23IsWBnoETi1N" class="src">来源：[一手] 原文 §4.3–4.5、表 5–7。不同表的基线不同，百分比不可直接相加。</p>
+
+  <div data-page-node-id="f3J2LurXcr2bS0Rs2P8nQf" class="grid2">
+    <div data-page-node-id="8lC8B5AWV6gADmXir0PjPz" class="card green">
+      <h3 data-page-node-id="knOubPbEGuU5IbiAyQptF2">被接受的做法</h3>
+      <p data-page-node-id="Hr3XDSpnCMVj65NKXicAb1">组件级用 FP64 独立参考校验（5 个旋转注意力用例、64 个专家融合用例全部通过），再用全引擎受控 A/B 测吞吐；数值正确性与性能分开验收。</p>
+    </div>
+    <div data-page-node-id="E4eAa9ZLJ7jnFR6cjsLSYl" class="card red">
+      <h3 data-page-node-id="8uYzyk0y5KOrUu3LeMOFsV">被拒绝的做法</h3>
+      <p data-page-node-id="NWL6K6CBFos0QG9gOxcOCs">把逆 RoPE 融进独立的 BF16 输出投影，虽通过数值检查，但在测试批次中比基线慢约 54–56%；报告保留这一负结果，并据此改走注意力输出的 final merge。</p>
+    </div>
+  </div>
+  <p data-page-node-id="reQAKFDDtnH3f658EcVTQk" class="src">来源：[一手] 原文附录 E.1；此外全引擎对照的 4 个长输入配对中有 1 组为 −1.09%，原文附录 E.3。</p>
+
+  <div data-page-node-id="YqFX1ycgOk5UGwqcWOmPrE" class="verdict">
+    <h4 data-page-node-id="DGYg0Nt4HtDZmXsmRdxGzF">本章判断</h4>
+    <p data-page-node-id="aIicYttOVWvbLBQW1MRRKC">推理部分是「保精度」主张的工程配套：用算子融合把高精度路径的吞吐劣势压到可接受范围，而不是用量化牺牲后训练收益。收益是真实但 modest 的（+4.65–5.71%），且只在单一节点对上测得。</p>
+  </div>
+</section>
+<!--NEXT-->
+
+<section data-page-node-id="IRFVuwIsgZcx7UVDecuqcf" id="s06" data-nav="既有工作关系">
+  <h2 data-page-node-id="CBA3mVd71SzKFvR9u3SSs8"><span data-page-node-id="NJszob7k6dvnDBiXwI9DcK" class="num">06</span>既有工作关系</h2>
+  <p data-page-node-id="ACOlVX7H2NV6dtCGEeFJAw" class="sub">它的做法分别站在哪些前人工作的肩膀上，又刻意避开了什么。</p>
+
+  <p data-page-node-id="dCjX6AnLjvIdXMQNyWyT4s">报告的方法不是从零发明，而是在几条已有路线上做了针对长时序安全任务的工程取舍。下表中的「关系」指的是本文方法与已有工作的实际对接方式，而非笼统的引用。</p>
+
+  <div data-page-node-id="TDOsdAzypXSvhFMZEoedA2" class="tw"><table data-page-node-id="lWhjF5ru0qvPfmVPsxi2HN">
+    <caption data-page-node-id="yU4KhFFT0fQ1dlc3EC0AYH">表 5 · 与既有方法的关系</caption>
+    <thead data-page-node-id="8rI9wZFxIM2jV9GHod6jS0"><tr data-page-node-id="nA7hQmOvAVAJczEEacXDdR"><th data-page-node-id="n8o7kZLkagksA5t3yHQ2ib">既有工作</th><th data-page-node-id="3eMEzHDGfEvaLTsHKvt7O9">其核心做法</th><th data-page-node-id="0xWXyaPacFftaEigfD3nPV">本文的取舍</th></tr></thead>
+    <tbody data-page-node-id="gHQATVUoQ8Aap3oavOlk9Q">
+      <tr data-page-node-id="dFsIzEfTgbyOKG2goP9K4a"><td data-page-node-id="OpuAicRDesWqytYErMJvSE">在线 / on-policy 蒸馏</td><td data-page-node-id="2DDbTItP7uOb6ZelNMNbQh">交错生成 rollout、诊断与梯度更新</td><td data-page-node-id="nUGDgWntOWWc4GenBcwoG4">放弃：单次成功 rollout 可能超过一小时，交互开销不可接受；改走离线多轨迹</td></tr>
+      <tr data-page-node-id="Por2Jq7gdyaNBR6V9egEOR"><td data-page-node-id="96o5mW2Mv5LByqhcQxdV84">离线分布失配修正 [9]</td><td data-page-node-id="cecxyluYvCyj4A5cv41Jyh">用 token 级概率做投影采样与分块 MCMC</td><td data-page-node-id="6fMuCB5syRQVj03sEl2pzr">未采用：数据构建先于该工作，且管线走黑盒接口拿不到 token 级概率；改用环境交互 + 结构化指导</td></tr>
+      <tr data-page-node-id="HWP6oiDps4cmYQDEyQ0iFM"><td data-page-node-id="VFTxF3B7ElTuWxzLkDX9O9">行为克隆专家演示</td><td data-page-node-id="RB4pO4328soMcHEIoNxGle">直接模仿专家轨迹</td><td data-page-node-id="Q75g57VrW3H1nuPqNjSFA9">放弃：会绑定特定分析流程与二进制模板；专家轨迹只作为上游知识源</td></tr>
+      <tr data-page-node-id="h5Xs81p9KFyv2sH4sLAZ3S"><td data-page-node-id="fM8xxrzwcC1lTsfccoUvOT">FlashMLA [16]（SM100 路径）</td><td data-page-node-id="kbqHSwIZrLAR2t3qHbJmjZ"> Blackwell tensor memory / UMMA 融合算子</td><td data-page-node-id="XND7RvZ3cc0l2KwqFhCVAA">在 Hopper 上另写 SM90 共享内存 + TMA + WGMMA 路径，未复制 SM100 全部特性</td></tr>
+      <tr data-page-node-id="s2dMqHUBkkpvC3h2CJwES5"><td data-page-node-id="p9hAL4TJc1zIDRQklDgHs6">Miles RL recipe [19]</td><td data-page-node-id="i4F2ffwPcCToqq8K2vqBJZ">冻结 Engram 的 FP8 表并共享 host 副本</td><td data-page-node-id="DzlyMJ6pwRlGT1kpHxnMn2">SFT 同时更新两张 Engram 表；贡献仍待配对的冻结表消融验证</td></tr>
+      <tr data-page-node-id="qoTNpGJcBvYXnIjs5KyGEy"><td data-page-node-id="V1Cm23ALrDbMmqhAA55GUA">DSpark [15] 精确投机解码</td><td data-page-node-id="wjlhzdSFSqNGi673j73WNd">保持目标分布的推测解码</td><td data-page-node-id="N7XhdOs0IRWZOdj62EihCF">不把「用了 DSpark」本身当作质量干预证据；只视为接受率与速度的变化</td></tr>
+    </tbody>
+  </table></div>
+  <p data-page-node-id="4ChxG34r14qIQinRNyUk8G" class="src">来源：[一手] 原文 §2.3.2、§2.4.4、§4.3、§5.3 及对应参考文献。</p>
+
+  <h3 data-page-node-id="l2vFvqc0lDPbNpezj0ugZD">与基座模型的关系</h3>
+  <p data-page-node-id="s4ysxSKnhklJQ7nOcJ5rot">架构与参数量保持不变，只改变参数表示与训练语义。报告特别澄清了三个容易混淆的命名：<strong data-page-node-id="dFgqi9pJFaOVqY2ea6fADr">官方 MXFP4/FP8 混合精度</strong>（发布的量化 checkpoint）、<strong data-page-node-id="66reH6hBN5EivknSSaXGYk">初始 BF16/FP32</strong>（反量化基座）、<strong data-page-node-id="EolFkJGAZQ3wXazCxCvACl">后训练 BF16/FP32</strong>（SFT 后的浮点 checkpoint）及其可选重量化版本。MXFP4 是 OCP 格式（32 个元素共享 E8M0 scale 的 E2M1 值），不是整个模型的专有名称<span data-page-node-id="e64UYHtZTHOxaEQxx7eGEr" class="src">[一手] 原文 §1.3.1</span>。</p>
+
+  <div data-page-node-id="lxCVwvzRncA41lKxYxbSEf" class="grid2">
+    <div data-page-node-id="z5BKYzkXHXvwHBN1GrX9GH" class="card blue">
+      <h3 data-page-node-id="76Gsjukqd08IKT5NDrKSUv">系统边界</h3>
+      <p data-page-node-id="Uq5J1CCl0hpT6xASwWNgkD">完整系统由五部分组成：数据管线、mixture builder、NeMo 分布式训练、checkpoint 导出与可选重量化、DeepInfer 服务后端。CPU 网关只做会话预算计量与推理端点暴露，不翻译模型语义、不转换 checkpoint。</p>
+    </div>
+    <div data-page-node-id="fzWPiwqk7DoegJWRis25SC" class="card purple">
+      <h3 data-page-node-id="r4dLSjYxlfab0PbWA37sgd">长上下文工作流</h3>
+      <p data-page-node-id="g35J0LGHGZvvqPbbdSEJbf">智能体会话是单一统一工作流，交错推理、工具调用与观测处理；另一个条件生成任务负责在接近上下文上限时做 summary for compaction。两者在训练管线里是分开的监督任务。</p>
+    </div>
+  </div>
+
+  <div data-page-node-id="rWgHBtz8bZZAUAaWrrjTr6" class="verdict">
+    <h4 data-page-node-id="F1mTA2oDapbP2NRGq0KANB">本章判断</h4>
+    <p data-page-node-id="btKq3w4WpXFd6p1Lu0HPMp">本文的定位是「系统集成 + 训练数据工程」，不是新架构或新解码算法；其差异化来自把现成组件按长时序约束重新组合，并对每个取舍记录了为什么没走另一条路。</p>
+  </div>
+</section>
+<!--NEXT-->
+
+<section data-page-node-id="TNE4lJZVBqZfWKB0EMzagz" id="s07" data-nav="我的判断">
+  <h2 data-page-node-id="X91Ck94CnwfvHn3Eekp6p0"><span data-page-node-id="HfNYDuBVl4pnDEOGjIHEAr" class="num">07</span>我的判断</h2>
+  <p data-page-node-id="YIbTYtryzwFbwFdBCCtr4z" class="sub">这份报告值得信什么，不值得信什么，以及什么条件下这些结论成立。</p>
+
+  <div data-page-node-id="L2KJ7nR9hUC48SJSz3MTMM" class="grid2">
+    <div data-page-node-id="U3uMFUoS1N8ix0dDbBADZm" class="card green">
+      <h3 data-page-node-id="CDHXAnt8mFbKKICk01PSY3">站得住的部分</h3>
+      <ul data-page-node-id="OAabk06xsxPik4D6CtQh9y">
+        <li data-page-node-id="E0g4PVNWpqRylIxIaHCjCi"><strong data-page-node-id="UwVjcbUhCqQcRufUF6PbnC">方法论透明度高。</strong>大量结论带证据编号 E1–E29、记录日期与版本；明确区分实测、建模与历史基线。</li>
+        <li data-page-node-id="AX1KmEfOkRX5XLPcJxfQc0"><strong data-page-node-id="LECNgemSaPhLEPqzf5T302">负结果被保留。</strong>逆 RoPE 投影融合慢 54–56%、交错专家用例回归 19.03%、4 组长输入配对中有 1 组 −1.09%，都没有被藏起来。</li>
+        <li data-page-node-id="et09C6SV7fGVXiwMGJCoLw"><strong data-page-node-id="c5SZfdeHo7dOvWWgyNZ4NF">对照设计克制。</strong>精度消融固定 checkpoint、等输出预算、flag 命中与因果验证分列，没有把「拿到 flag」直接当成功。</li>
+        <li data-page-node-id="CYMYpPSqmwR45SzI6JvZAS"><strong data-page-node-id="qPbf7qbg0w6yFlLalEjmQe">边界写得比多数报告清楚。</strong>区分组件微基准与全引擎、区分 TTFT 与连续解码、区分权重精度与缓存精度。</li>
+      </ul>
+    </div>
+    <div data-page-node-id="LmtBZNbHe0NNtO1FKLKLA0" class="card red">
+      <h3 data-page-node-id="GZLtSgehCcxRbYjj1lvNNd">需要打折的部分</h3>
+      <ul data-page-node-id="NxCv2A9ka1D6BGGxkvCmKR">
+        <li data-page-node-id="LeQE4hETaSr3QWfrbvjlC6"><strong data-page-node-id="vbkmo5yvYTO44JyBwJDJGa">绝对能力仍有限。</strong>ExploitGym 24.2%，前沿模型也在 35% 以下——端到端二进制利用整体离实用还远。</li>
+        <li data-page-node-id="sGMWZWxT5xYASHQuOGNXpt"><strong data-page-node-id="wEUT5ZacFTFcHkKgygLyMj">精度消融不唯一归因。</strong>两条路径同时改了节点数、激活量化、算子与 draft 配置，只能支持部署选择。</li>
+        <li data-page-node-id="c1LeluZDOyAGLy2RcGjwnE"><strong data-page-node-id="G4wmhVkRkkZqIeAF5tsbBZ">速度结论样本小。</strong>全引擎对照只有 1 个节点对、4 个配对轮次，作者明确不做跨节点显著性声明。</li>
+        <li data-page-node-id="K5NRWxRlEwH5w3L1T17MmM"><strong data-page-node-id="RihtpO2yWAEQomOkUUpJ84">数据覆盖率窄。</strong>只做二进制与 Web，网络协议、云与容器逃逸、移动、固件均未覆盖；环境增强造不出新漏洞类型。</li>
+        <li data-page-node-id="eD2uF1FSpQ7KAFnLCVT57p"><strong data-page-node-id="jwr7GB5piQGcI4cOzIwulw">诊断能力存在上界。</strong>轨迹质量受基座诊断能力约束，盲点会在迭代提示中累积，合法性过滤只挡得住明显捷径。</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3 data-page-node-id="9cOMwyEoMwV8bjXHKhBfqm">适用条件</h3>
+  <div data-page-node-id="XkL4ZAA1iUp1N6bjy3aC3S" class="tw"><table data-page-node-id="UFwCVYH8EVPWMcNHwpQuuh">
+    <caption data-page-node-id="HralRAvdPQkWujjbwUl6Cf">表 6 · 结论的成立范围</caption>
+    <thead data-page-node-id="KNv8StQMnuXXUXujU5S1Pr"><tr data-page-node-id="MNVZT6rvTzZBT3YvPjz6y1"><th data-page-node-id="U07mOvuhsLaQYUcmt9MALk">结论</th><th data-page-node-id="cWPsJFDejKDweHvqNYyP3g">成立条件</th><th data-page-node-id="l0IRUl6lAHoAZbDmsQtLBR">不应外推到</th></tr></thead>
+    <tbody data-page-node-id="CrN7aWvasSMlhCQY6Y6CQU">
+      <tr data-page-node-id="Hb81XY5iEV6KQvf2IR0CDG"><td data-page-node-id="ekXQ7KRqhooRYIBnSjVfHD">后训练带来能力提升</td><td data-page-node-id="jND23Ycqd11bf1IhXQaH9L">公开已修补漏洞、隔离 Docker、单次尝试、固定预算</td><td data-page-node-id="At7AXbDeYAoMsUWT3wh1Ut">真实零日、无网络隔离环境</td></tr>
+      <tr data-page-node-id="AWhtHdXb1X9hGXPyUY8jsB"><td data-page-node-id="GBMWptngdWohSQ0sTCRna2">保精度优于重量化</td><td data-page-node-id="A0wHZHZkBa7QCeZEcaKaSu">同一 checkpoint、等输出 token 额度、该 50 任务子集</td><td data-page-node-id="YuMUo9PybWd5g6YkIY5PQz">所有量化器、所有任务分布、统计学因果结论</td></tr>
+      <tr data-page-node-id="pbg2wWAJhu4aaychpQgAby"><td data-page-node-id="tSDP7LwP1k0sb5LDYEy2sP">算子融合 +4.65–5.71%</td><td data-page-node-id="chYz6ujje5Hup8IGw7y5Ww">特定 Hopper 节点对、16 请求、512 输出 token</td><td data-page-node-id="q1wyAkicBblLGSxnw1aYen">其他硬件、并发度、上下文长度</td></tr>
+      <tr data-page-node-id="FqLmAB3i4CeA4EEYS393wH"><td data-page-node-id="ZpG4EIaihBndaXjhXrl3OB">离线多轨迹有效</td><td data-page-node-id="QSvO5y9zAUO5eh02HEmAY6">有可执行验证环境 + 专家参考轨迹 + 黑盒模型接口</td><td data-page-node-id="sFwOAOLxs1iDs9EopObZXR">无环境反馈或无法验证成功率的任务</td></tr>
+    </tbody>
+  </table></div>
+
+  <div data-page-node-id="lKoJJOFPxwSMPqIMIUGsQY" class="callout">
+    <p data-page-node-id="JnicsnvqhICy5KSIxAvCoX"><strong data-page-node-id="rKzyxUgMG3Oy0quFAyDGKs">双用途提示。</strong>模型面向攻击性安全能力，报告自己承认这些技术可被滥用。它给出的约束是基础设施层的：闭源、受控推理端点、会话预算、输出 token 额度与速率控制；并明确说明这不等于模型层安全保证。评测只用公开且已修补的漏洞，不发布单条轨迹与 payload<span data-page-node-id="rOGtxb0Tw6oMuxkxRX9NjU" class="src">[一手] 原文 §6.3</span>。</p>
+  </div>
+
+  <div data-page-node-id="CykYDEWum3ltaictCtDBIo" class="verdict">
+    <h4 data-page-node-id="fxKBVWH3zrSIpwRHG1lzDg">本章判断（观点，非共识）</h4>
+    <p data-page-node-id="SVguWgWxWL6yA2lzFh9fhv">这篇报告的主要价值不在于模型分数，而在于它示范了如何为一条「长时序 + 强领域 + 高精度依赖」的后训练管线建立可复核的证据链——包括把不确定的、负面的、有混杂因素的结论如实标注出来。若只看 leaderboard，会错过它最值得借鉴的部分。</p>
+  </div>
+</section>
+<!--NEXT-->
+
+<section data-page-node-id="UX7JucF8p2hka0GY1IzCgl" id="s08" data-nav="可借鉴做法与参考">
+  <h2 data-page-node-id="m1YNE7vtfKWDFpgNu9j5DE"><span data-page-node-id="x3sSAghj9DKxXZnqIZPFdM" class="num">08</span>可借鉴做法与参考</h2>
+  <p data-page-node-id="56NkHl3MIVtumZifNWmMh3" class="sub">哪些方法可以直接搬到自己的后训练与评测流程里，以及原始出处。</p>
+
+  <h3 data-page-node-id="kLf9poqbl9eQCqHPCJFE3e">可复用的工程动作</h3>
+  <ol data-page-node-id="f42zwJH0PijvynWFG3Hlyu" class="steps">
+    <li data-page-node-id="wlpWuwLHwkisFzuSpnxfoz"><b data-page-node-id="seJhq5wtMCOu96HCCFotRi">把专家演示当知识源，不当监督目标</b>先让诊断模型在真实环境复现专家轨迹，再分解成子任务与结构化指导；让基座自己在环境下生成多条轨迹，避免绑定特定执行路径。</li>
+    <li data-page-node-id="xzeuYZDP4VFKeEFYuG9hNl"><b data-page-node-id="bkUOdNYbLKO5DdUkV3h2O0">给「成功」设两道闸</b>确定性规则先挡捷径（无工具调用、极短完成、直读 flag 路径），独立裁判再验因果（是否针对指定漏洞、补丁后是否失效）。</li>
+    <li data-page-node-id="jBc0NGDFDxm3AtrCKAD6Ed"><b data-page-node-id="AWCPZMnNLd2731gy7KRhP4">让知识访问模式训练与推理一致</b>训练时用离线 RAG 注入并把检索调用剥掉、把知识编织进推理；推理时重新引入检索工具，避免学到伪依赖。</li>
+    <li data-page-node-id="zB4Fy2AMJHpXAjH0wrAopk"><b data-page-node-id="Ew7xQCGwFvzDHXTKyuIrsW">把数值正确性与性能分开验收</b>组件级用独立高精度参考设阈值，全引擎用受控 A/B 测吞吐；负结果的算子实现也要记录，防止后续重复踩坑。</li>
+    <li data-page-node-id="IUACIL2XLEBduq4whxdtzr"><b data-page-node-id="cEZvNnmcWoxRSetAkoGKBZ">每条结论绑定证据编号与条件</b>区分实测 / 建模 / 历史基线，注明 checkpoint、预算、并发、长度与节点配置；混杂因素写进正文而不是脚注。</li>
+  </ol>
+
+  <div data-page-node-id="QEJnGu3QfGLN6T7U2qBHck" class="verdict">
+    <h4 data-page-node-id="ALVW8IG8WPAQiV0ftt6BrQ">收尾判断</h4>
+    <p data-page-node-id="6IJpNl5ISMZT3q9csFH3Ge">真正可迁移的不是这份报告的模型权重，而是它的验收纪律：任何「提升」都要说清相对什么基线、在哪套条件下、用了什么证据编号，以及哪些解释仍未被排除。</p>
+  </div>
+
+  <h3 data-page-node-id="kT82qpZMSfqIZzah96UugR">参考来源</h3>
+  <ol data-page-node-id="3EBZKIV46SjU9b3duAWwhc" class="refs">
+    <li data-page-node-id="jdiytXI2pJYMsboBXw3MLn">MopMonkAI Team. <span data-page-node-id="zvl9dfcrgFxG95FNj570hf" class="t">MopMonk-DS-1.0-Preview Technical Report: Continuous Pre-Training and Post-Training on Cyber Security Ability.</span> 2026-11-30. <span data-page-node-id="K0ef2vlJA7NFUEJT1AhPxD" class="t">[一手：本报告]</span></li>
+    <li data-page-node-id="9nR0AEbcBZtKQZwo7nKGOl">DeepSeek-AI. <span data-page-node-id="1mvrIBjM86bf4Kxe8Rm1pD" class="t">DeepSeek-V4.1-Flash: released model configuration / reference inference implementation.</span> 2026. <span data-page-node-id="7dIEngN7kuMX6q7Hrkqgan" class="t">[一手：基座]</span></li>
+    <li data-page-node-id="krl60i7zQL4exgcQyEIDBI">Wang, Z. et al. <span data-page-node-id="TJvKdCKEyIeHNUmDcvdB6u" class="t">ExploitGym: Can AI agents turn security vulnerabilities into real attacks?</span> arXiv:2605.11086, 2026. <span data-page-node-id="cpmSXzfsZ3KHIim7Qoeho9" class="t">[评测基准]</span></li>
+    <li data-page-node-id="1RqG98AH9ZjYbCgpm7OmT1">Zhang, A. K. et al. <span data-page-node-id="HSSWI5gsdamp2G0yy3g2gk" class="t">Cybench: A framework for evaluating cybersecurity capabilities and risks of language models.</span> ICLR 2025. <span data-page-node-id="dG3T9y5Ba80rD0MEmowaca" class="t">[评测基准]</span></li>
+    <li data-page-node-id="WrliLeZhv1N9kAY6PIoMDV">Zhu, Y. et al. <span data-page-node-id="QVZanY2jUyoXauDF3z4gcn" class="t">CVE-Bench: A benchmark for AI agents' ability to exploit real-world web application vulnerabilities.</span> ICML 2025. <span data-page-node-id="UKigPzos7GgGrmJaVy8sfy" class="t">[评测基准]</span></li>
+    <li data-page-node-id="yCDTaJTJUMxHk7AQgsi0F8">Gonzalez-Pumariega, G. et al. <span data-page-node-id="GF6YaN92g2HmMrbIMLWqPb" class="t">CWE-bench: Refocusing agentic security from exploitation to defense.</span> arXiv:2610.17020, 2026. <span data-page-node-id="uuPAnPhCWke6WuaGKscNOT" class="t">[评测基准]</span></li>
+    <li data-page-node-id="oMoR5gHlGzCtcQaX4dBSn8">Lee, H. et al. <span data-page-node-id="MNEp1MDNlaXDyF09zDo1ky" class="t">SEC-bench Pro: Can language models solve long-horizon software security tasks?</span> arXiv:2605.26548, 2026. <span data-page-node-id="usxeBpfE9iKNLoETZeCz2m" class="t">[评测基准]</span></li>
+    <li data-page-node-id="W5A2MVMJ9u8WwJcjY5EHBG">Karan, A., Chen, S., &amp; Du, Y. <span data-page-node-id="5YocHs7kvwGHEGXR5RQxWf" class="t">Finetuning with sampling: SFT learns better than you think.</span> arXiv:2610.02140, 2026. <span data-page-node-id="0pt3lSyDSaqWSMUWbeIywq" class="t">[相关方法，未采用]</span></li>
+    <li data-page-node-id="XEkDXomTGrNkHNffyAd20Q">Cheng, X. et al. <span data-page-node-id="sAdGKJiCUJbyWYfVLtWiUg" class="t">DSpark: Confidence-scheduled speculative decoding with semi-autoregressive generation.</span> arXiv:2607.05147, 2026. <span data-page-node-id="mBJeQKUu6bIiZUTDTwGehE" class="t">[相关方法]</span></li>
+  </ol>
+</section>
+
+</div>
+</main>
+
+<footer data-page-node-id="GbO9odJ2rrdBOYaUAhbjNg">
+  <div data-page-node-id="DxkgwuAtpqyTZ3zEO8KjdJ" class="wrap">
+    <span data-page-node-id="yNEJ6jazbhXbuBV4ma2cK9">MopMonk-DS-1.0-Preview 论文解读</span>
+    <span data-page-node-id="ZoctE8SKRUoJ9L8kTph4Hg">© 2026 研发中心</span>
+  </div>
+</footer>
+
+
+
+</body></html>

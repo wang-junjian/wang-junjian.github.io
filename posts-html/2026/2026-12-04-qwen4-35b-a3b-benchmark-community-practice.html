@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<!--
+  ════════════════════════════════════════════════════════════════════════════
+  ai-research-doc · 骨架模板（风格唯一来源）
+  ════════════════════════════════════════════════════════════════════════════
+  用法：不要手抄本文件。用 scripts/build_doc.py 从这里读骨架：
+      python3 scripts/build_doc.py out.html --title "..." --kicker "..." \
+              --lead "..." --date 2026-12-04 --sections ch01.html ch02.html
+  或（不想用脚本时）复制本文件，把 main 里那个「章节占位标记」逐段替换为章节内容。
+  ⚠ 骨架正文里那个占位标记必须恰好出现 1 次 —— 注释里也不要再写它，
+    否则字符串替换会命中多次、成品内容静默翻倍（build_doc.py 会断言拦截）。
+
+  三条铁律：
+    1. 只用本文件已定义的 class，不要自造类名。自造类名 = 风格漂移。
+    2. 只用 :root 里已定义的 CSS 变量取色，SVG 里 fill/stroke 显式写 hex
+       （hex 必须来自 references/html-contract.md 的配色表）。
+    3. 零外部依赖：不引 CDN 字体 / 图标库 / 图表库 / 图片外链。
+       字体走系统栈，图表手写 SVG，位图必须 base64 内嵌。
+  ════════════════════════════════════════════════════════════════════════════
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Qwen4-35B-A3B 以 3B 激活参数拿下 AA 智能指数 25 分，成为 150B 以下最智能开源模型，代码工程与工作流自动化越级挑战千亿旗舰；但输出冗长、纯推理仍有代差，正确用法是分流云端而非替代云端。">
+<meta name="keywords" content="qwen4-35b-a3b, moe, benchmark, long-context, local-deployment, community-practice">
+<meta name="author" content="军舰">
+<meta name="date" content="2026-12-04">
+<title>Qwen4-35B-A3B：3B 激活撬动的越级实验</title>
+<style>
+/* ═══════════════ 1. 设计令牌（唯一取色来源） ═══════════════ */
+:root{
+  /* 纸面与文字三级灰阶 —— 全部 ≥3.0 对比度（纸白底 #FBFAF7） */
+  --paper:#FBFAF7;      /* 页面底色 */
+  --card:#FFFFFF;       /* 卡片底色 */
+  --ink:#16181D;        /* ≈9.9  正文 / 标题 */
+  --ink2:#333941;       /* ≈4.2  导语 / 表头 / 图注强调 */
+  --ink3:#4A505A;       /* ≈3.0  图注 / meta / 来源 / 坐标轴标签 */
+  /* 线条 */
+  --line:#E3DFD6;       /* 常规描边 */
+  --line2:#EFEBE2;      /* 表格斑马纹 / 浅分隔 */
+  /* 语义色：原色只用于色块 / 底纹 / 描边 */
+  --amber:#B45309;  --green:#2E7D32;  --blue:#2F6FB0;
+  --teal:#0F766E;   --purple:#6D3FB5; --red:#B3261E;
+  /* 语义色的「文字版」：凡当文字用一律用 -t，确保小字 ≥3.0 */
+  --amber-t:#8F3F06; --green-t:#1B5820; --blue-t:#1F5288;
+  --teal-t:#0A5750;  --purple-t:#5A3099; --red-t:#8E1C16;
+  /* 语义浅底（airiness 靠浅底纹获得，不靠把字冲淡） */
+  --amberbg:#FBF1E4; --greenbg:#EAF4EA; --bluebg:#E9F1F9;
+  --tealbg:#E6F2F1;  --purplebg:#F0EAF9; --redbg:#FBEAE8;
+  /* 语义浅底的配套描边（= 浅底色压暗一档） */
+  --amberline:#EBD9BF; --greenline:#CFE3CF; --blueline:#CBDCEE;
+  --tealline:#C6DFDC;  --purpleline:#DCCEEF; --redline:#F0CFCB;
+  /* 尺度 */
+  --maxw:1060px; --radius:10px; --gap:24px;
+}
+
+/* ═══════════════ 2. 基础排版 ═══════════════ */
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font:16px/1.75 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",
+       "PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  /* 全局兜底：防止长 token 撑破页面（坑 #12） */
+  overflow-wrap:break-word;
+}
+.wrap{max-width:var(--maxw); margin:0 auto; padding:0 24px}
+h1,h2,h3,h4{line-height:1.35; margin:0 0 .5em; font-weight:650; letter-spacing:-.01em}
+h1{font-size:34px}
+h2{font-size:25px}
+h3{font-size:19px}
+h4{font-size:16px}
+p{margin:0 0 1em}
+a{color:var(--blue-t); text-decoration:none; border-bottom:1px solid var(--line)}
+a:hover{border-bottom-color:var(--blue-t)}
+strong{font-weight:650}
+ul,ol{margin:0 0 1em; padding-left:1.4em}
+li{margin:.3em 0}
+hr{border:0; border-top:1px solid var(--line); margin:32px 0}
+
+/* 行内代码 / 代码块：绝不加 white-space:nowrap（坑 #12） */
+code{
+  font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--line2); padding:1px 5px; border-radius:4px;
+  overflow-wrap:anywhere;
+}
+pre{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:14px 16px; overflow-x:auto; margin:0 0 1em;
+}
+pre code{background:none; padding:0; font-size:13.5px; line-height:1.65}
+
+/* ═══════════════ 3. 页首（hero） ═══════════════ */
+header.hero{padding:64px 0 36px; border-bottom:1px solid var(--line)}
+.kicker{
+  font-size:12.5px; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--amber-t); font-weight:650; margin:0 0 14px;
+}
+header.hero h1{margin:0 0 16px; max-width:22em}
+.lead{font-size:18px; color:var(--ink2); margin:0 0 20px; max-width:44em}
+.meta{font-size:13px; color:var(--ink3); display:flex; flex-wrap:wrap; gap:6px 18px}
+.meta span::before{content:"·"; margin-right:18px; color:var(--line)}
+.meta span:first-child::before{content:none; margin:0}
+
+/* ═══════════════ 4. 粘性目录 ═══════════════ */
+nav{
+  position:sticky; top:0; z-index:20;
+  background:rgba(251,250,247,.92); backdrop-filter:saturate(1.4) blur(8px);
+  border-bottom:1px solid var(--line);
+}
+nav .wrap{display:flex; gap:4px; overflow-x:auto; padding-top:8px; padding-bottom:8px}
+nav a{
+  flex:0 0 auto; font-size:13.5px; color:var(--ink2);
+  padding:5px 10px; border-radius:6px; border:0; white-space:nowrap;
+}
+nav a:hover{background:var(--line2); color:var(--ink)}
+/* 锚点跳转留白：否则标题被粘性导航压住（坑 #15） */
+section{scroll-margin-top:24px}
+
+/* ═══════════════ 5. 章节 ═══════════════ */
+main{padding:8px 0 72px}
+section{padding:60px 0 0}
+section>h2{display:flex; align-items:baseline; gap:12px; margin-bottom:20px}
+section>h2 .num{
+  font-size:13px; font-weight:700; letter-spacing:.06em;
+  color:var(--amber-t); flex:0 0 auto;
+}
+.sub{font-size:14.5px; color:var(--ink3); margin:-10px 0 22px}
+
+/* ═══════════════ 6. 卡片与栅格（子项必须 min-width:0，坑 #10） ═══════════════ */
+.card{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:20px 22px; margin:0 0 var(--gap); min-width:0;
+}
+.card>h3,.card>h4{margin-top:0}
+.card>:last-child{margin-bottom:0}
+.grid2,.grid3{display:grid; gap:var(--gap); margin:0 0 var(--gap)}
+.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid2>*,.grid3>*,.axis>div{min-width:0}
+@media(max-width:860px){ .grid2,.grid3{grid-template-columns:minmax(0,1fr)} }
+
+/* 语义底纹卡片：底色用 *bg，描边用 *line，标题文字用 *-t */
+.card.amber{background:var(--amberbg); border-color:var(--amberline)}
+.card.green{background:var(--greenbg); border-color:var(--greenline)}
+.card.blue{background:var(--bluebg);  border-color:var(--blueline)}
+.card.teal{background:var(--tealbg);  border-color:var(--tealline)}
+.card.purple{background:var(--purplebg); border-color:var(--purpleline)}
+.card.red{background:var(--redbg);   border-color:var(--redline)}
+.card.amber h3,.card.amber h4{color:var(--amber-t)}
+.card.green h3,.card.green h4{color:var(--green-t)}
+.card.blue h3,.card.blue h4{color:var(--blue-t)}
+.card.teal h3,.card.teal h4{color:var(--teal-t)}
+.card.purple h3,.card.purple h4{color:var(--purple-t)}
+.card.red h3,.card.red h4{color:var(--red-t)}
+
+/* 结论框（每章末尾的判断） */
+.verdict{
+  border-left:3px solid var(--amber); background:var(--amberbg);
+  border-radius:0 var(--radius) var(--radius) 0;
+  padding:16px 20px; margin:20px 0 0;
+}
+.verdict h4{color:var(--amber-t); margin:0 0 6px; font-size:15px}
+.verdict p:last-child{margin-bottom:0}
+
+/* 提示框（中性） */
+.callout{
+  border:1px dashed var(--line); border-radius:var(--radius);
+  padding:14px 18px; margin:0 0 var(--gap); color:var(--ink2); font-size:15px;
+}
+.callout>:last-child{margin-bottom:0}
+
+/* ═══════════════ 7. 数据元件 ═══════════════ */
+.stat{display:flex; flex-direction:column; gap:2px; min-width:0}
+.stat .v{font-size:30px; font-weight:700; line-height:1.15; color:var(--ink)}
+.stat .u{font-size:12.5px; color:var(--ink3)}
+.tag,.pill{
+  display:inline-block; font-size:11.5px; font-weight:600; line-height:1;
+  padding:4px 8px; border-radius:999px; margin:0 4px 4px 0;
+  background:var(--line2); color:var(--ink2);
+}
+.tag.amber{background:var(--amberbg); color:var(--amber-t)}
+.tag.green{background:var(--greenbg); color:var(--green-t)}
+.tag.blue{background:var(--bluebg);  color:var(--blue-t)}
+.tag.teal{background:var(--tealbg);  color:var(--teal-t)}
+.tag.purple{background:var(--purplebg); color:var(--purple-t)}
+.tag.red{background:var(--redbg);   color:var(--red-t)}
+
+/* 键值表（紧凑事实列表） */
+.kv{display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:0 0 1em; font-size:15px}
+.kv dt{color:var(--ink3); white-space:nowrap}
+.kv dd{margin:0; min-width:0}
+
+/* 步骤条（上手路径 / 落地顺序） */
+.steps{list-style:none; padding:0; margin:0 0 var(--gap); counter-reset:st}
+.steps>li{
+  position:relative; padding:0 0 18px 38px; margin:0;
+  border-left:1px solid var(--line); counter-increment:st;
+}
+.steps>li:last-child{border-left-color:transparent; padding-bottom:0}
+.steps>li::before{
+  content:counter(st); position:absolute; left:-13px; top:0;
+  width:26px; height:26px; border-radius:50%;
+  background:var(--card); border:1px solid var(--line);
+  color:var(--amber-t); font-size:12.5px; font-weight:700;
+  display:flex; align-items:center; justify-content:center;
+}
+.steps>li>b{display:block; margin-bottom:2px}
+
+/* ═══════════════ 8. 表格 ═══════════════ */
+.tw{overflow-x:auto; margin:0 0 var(--gap)}   /* 表内横向滚动是设计内的 */
+table{width:100%; border-collapse:collapse; font-size:14.5px; background:var(--card)}
+caption{caption-side:top; text-align:left; font-size:13px; color:var(--ink3); padding-bottom:8px}
+th,td{padding:9px 12px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top}
+thead th{
+  font-size:12.5px; letter-spacing:.04em; color:var(--ink2);
+  border-bottom:1.5px solid var(--ink3); white-space:nowrap;
+}
+tbody tr:nth-child(even){background:var(--line2)}
+td.num,th.num{text-align:right; font-variant-numeric:tabular-nums}
+/* 窄屏：表格转块级横向滚动，绝不允许撑破页面（坑 #10 / [C]） */
+@media(max-width:760px){ table{display:block; overflow-x:auto} }
+
+/* ═══════════════ 9. 图表（手写 SVG） ═══════════════ */
+figure{margin:0 0 32px; min-width:0}
+.fig-box{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:16px; overflow-x:auto; min-width:0;
+}
+.fig-box svg{display:block; width:100%; height:auto; min-width:600px}
+figcaption{font-size:13px; color:var(--ink3); margin-top:10px; line-height:1.6}
+figcaption b{color:var(--ink2); font-weight:650}
+/* 位图（仅在无法用 SVG 表达时使用，必须 base64 内嵌） */
+figure img{display:block; max-width:100%; height:auto; border-radius:6px; margin:0 auto}
+
+/* ═══════════════ 10. 来源与页脚 ═══════════════ */
+.src{font-size:13px; color:var(--ink3); margin:6px 0 0}
+.src a{color:var(--ink3); border-bottom-color:var(--line)}
+ol.refs{font-size:13.5px; color:var(--ink2); padding-left:1.6em}
+ol.refs li{margin:.45em 0}
+ol.refs .t{color:var(--ink3)}
+footer{
+  border-top:1px solid var(--line); padding:28px 0 56px;
+  font-size:13px; color:var(--ink3);
+}
+footer .wrap{display:flex; flex-wrap:wrap; gap:8px 24px; justify-content:space-between}
+footer .copy{white-space:nowrap}   /* 版权行不折行，避免「© 2026」与主体被拆开 */
+
+/* ═══════════════ 11. 打印 ═══════════════ */
+@media print{
+  nav{display:none}
+  @page{margin:16mm 14mm}
+  /* 章节允许跨页；仅对短元素强制不拆分，避免长章节产生空白页 */
+  section{padding-top:28px}
+  h2{break-after:avoid; break-inside:avoid}
+  figure,.card,.verdict{break-inside:avoid}
+  ol.refs li{break-inside:avoid}
+  footer{break-inside:avoid; padding-bottom:24px}
+  body{background:#fff}
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="kicker">AI 技术研究</p>
+    <h1>Qwen4-35B-A3B：3B 激活撬动的越级实验</h1>
+    <p class="lead">Qwen4-35B-A3B 以 3B 激活参数拿下 AA 智能指数 25 分，成为 150B 以下最智能开源模型，代码工程与工作流自动化越级挑战千亿旗舰；但输出冗长、纯推理仍有代差，正确用法是分流云端而非替代云端。</p>
+    <div class="meta">
+      <span>2026-12-04</span>
+      <span>军舰</span>
+      <span>开源 AI 生态研究</span>
+      <span>单文件 HTML · 零外部依赖</span>
+    </div>
+  </div>
+</header>
+
+<nav>
+  <div class="wrap">
+    <!-- 目录项由 build_doc.py 从各章节的 data-nav 自动生成；手写时按需增删 -->
+    <!--NAV_START-->
+    <a href="#s01">01 核心判断</a>
+    <a href="#s02">02 架构与参数拆解</a>
+    <a href="#s03">03 第三方基准表现</a>
+    <a href="#s04">04 官方基准横评</a>
+    <a href="#s05">05 部署门槛与实测速度</a>
+    <a href="#s06">06 社区接入实践</a>
+    <a href="#s07">07 服务端部署与官方配方</a>
+    <a href="#s08">08 局限与失效边界</a>
+    <a href="#s09">09 选型决策树</a>
+    <a href="#s10">10 结论与判断</a>
+    <a href="#s11">11 参考来源</a>
+    <!--NAV_END-->
+  </div>
+</nav>
+
+<main>
+<div class="wrap">
+
+<section id="s01" data-nav="核心判断">
+  <h2><span class="num">01</span>核心判断</h2>
+  <p class="sub">只读这一页，也能拿到 Qwen4-35B-A3B 的真实定位。</p>
+  <div class="grid3">
+    <div class="card"><div class="stat"><span class="v">25</span><span class="u">AA 智能指数（xhigh）</span></div></div>
+    <div class="card"><div class="stat"><span class="v">61.8</span><span class="u">DeepSWE v1.1</span></div></div>
+    <div class="card"><div class="stat"><span class="v">$0.55</span><span class="u">单任务成本</span></div></div>
+  </div>
+  <ol class="steps">
+    <li><b>它是「150B 以下最智能」的开源模型</b>在 Artificial Analysis 智能指数（xhigh）拿下 25 分，比同尺寸的 Inkling 2 Mini、Nanbeige4.3-33B、Qwen3.8-27B 都高 5 分，甚至超过 124B 的 Ling-3.2-air（23 分）[一手]。</li>
+    <li><b>赢在工程与自动化，输在纯智力密度</b>DeepSWE v1.1（61.8）、NL2Repo（51.7）、AutomationBench-AA（57.9）、HealthBench（47.4）全面领先 3 倍体量的 Qwen3.8-Flash-Next；但 GPQA（86.9 vs 91.7）、FrontierCode（16.1 vs 27.1）明显落后 [一手]。</li>
+    <li><b>单卡可跑是真的，但有前提</b>量化后单张 24GB 显卡或 32GB 内存的 Mac 能跑；关键在于把 20B 的 n-gram 查表（PLE）挪出显存，而不是靠「激活只有 3B」[一手]。</li>
+    <li><b>发布首日全生态适配</b>vLLM、SGLang、TokenSpeed 首日支持，llama.cpp / Ollama / Unsloth / MLX / LiteRT-LM 同步跟进量化版，Apache 2.0 可免费商用 [一手]。</li>
+    <li><b>成本是它最锋利的卖点</b>阿里云定价输入 $0.06 / 输出 $0.36 每百万 Token，单任务约 $0.55，只有 Qwen3.8-27B（$3.53）的约 1/6，也低于 Inkling 2 Mini（$0.59）[一手]。</li>
+  </ol>
+  <div class="verdict"><h4>本章判断</h4><p>Qwen4-35B-A3B 不是「全线碾压」，而是典型的「以小博大、专精突围」：在代码工程、工作流自动化、多模态理解这些高频干活场景已能跨级单挑，但知识推理和极端编码任务仍与大杯模型有代差。它最适合做「本地日常编码底座」与「内网涉密 / 高并发服务」，而不是替代云端旗舰攻坚最难的架构问题。</p></div>
+</section>
+
+<section id="s02" data-nav="架构与参数拆解">
+  <h2><span class="num">02</span>架构与参数拆解</h2>
+  <p class="sub">先弄清「35B-A3B」这个名字到底指什么。</p>
+  <p>Qwen4-35B-A3B 是一个原生多模态 MoE 模型：主干总参数约 35B，每个 Token 只激活约 3B，原生支持 1,048,576（1M）Token 上下文，接受文本 / 图像 / 视频输入、输出文本。它的注意力用「线性 + 稀疏」混合设计，配合 20B n-gram 查表与 MTP 提速模块，在压降长序列 KV 缓存的同时保住百万级召回。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 360" role="img" aria-label="40 层解码器的 3:1 混合注意力排布示意图">
+        <text x="40" y="34" font-size="13" font-weight="600" fill="#16181D">40 层解码器 · 每 4 层一组，共 10 组</text>
+        <!-- 一组四层：GDN GDN GDN QSA -->
+        <rect x="40" y="54" width="200" height="46" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="140" y="82" text-anchor="middle" font-size="12" fill="#1F5288">Gated DeltaNet + MoE</text>
+        <rect x="256" y="54" width="200" height="46" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="356" y="82" text-anchor="middle" font-size="12" fill="#1F5288">Gated DeltaNet + MoE</text>
+        <rect x="472" y="54" width="200" height="46" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="572" y="82" text-anchor="middle" font-size="12" fill="#1F5288">Gated DeltaNet + MoE</text>
+        <rect x="688" y="54" width="200" height="46" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="788" y="82" text-anchor="middle" font-size="12" fill="#0A5750">QSA + MoE</text>
+        <text x="40" y="126" font-size="11" fill="#4A505A">30 层线性注意力（GDN）· 10 层稀疏注意力（QSA）· 按 3:1 交替</text>
+        <!-- 参数三块 -->
+        <text x="40" y="164" font-size="13" font-weight="600" fill="#16181D">完整 checkpoint：56.82B 参数（BF16 约 106 GiB）</text>
+        <rect x="40" y="180" width="440" height="70" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="60" y="208" font-size="13" font-weight="600" fill="#8F3F06">主模型 35.46B</text>
+        <text x="60" y="230" font-size="11" fill="#4A505A">文本主干 35.02B + 视觉编码器 0.45B</text>
+        <rect x="496" y="180" width="240" height="70" rx="6" fill="#F0EAF9" stroke="#6D3FB5"/>
+        <text x="516" y="208" font-size="13" font-weight="600" fill="#5A3099">PLE 查表 20.50B</text>
+        <text x="516" y="230" font-size="11" fill="#4A505A">n-gram 嵌入 · 可放磁盘/内存</text>
+        <rect x="752" y="180" width="168" height="70" rx="6" fill="#EAF4EA" stroke="#2E7D32"/>
+        <text x="772" y="208" font-size="13" font-weight="600" fill="#1B5820">MTP 0.86B</text>
+        <text x="772" y="230" font-size="11" fill="#4A505A">多 Token 预测提速</text>
+        <text x="40" y="286" font-size="11" fill="#4A505A">激活口径：文本部分 2.82B/token（对应 A3B）· 含 embed/lm_head 则 3.83B/token</text>
+        <text x="40" y="308" font-size="11" fill="#4A505A">MoE：256 个路由专家，每 Token 选 8 个 + 1 个共享专家</text>
+        <text x="40" y="330" font-size="11" fill="#4A505A">残差：4 路 Gated Residual streams（bottleneck rank 256）</text>
+      </svg>
+    </div>
+    <figcaption><b>图 1 · 混合架构与参数拆解。</b>名字里的 35B 是算力口径，不是显存口径；未被选中的专家照样要存进显存，PLE 大表则设计为可挪到磁盘 / 内存。<span class="src">来源：Hugging Face 模型卡与 config.json、SGLang 权重体积说明，2026</span></figcaption>
+  </figure>
+  <div class="tw"><table>
+    <caption>表 1 · 关键规格一览</caption>
+    <thead><tr><th>维度</th><th>规格</th></tr></thead>
+    <tbody>
+      <tr><td>架构标识</td><td>Qwen4MoeForConditionalGeneration（原生多模态 MoE）</td></tr>
+      <tr><td>注意力布局</td><td>40 层 = 30 GDN + 10 QSA，3:1 交替；每子层后接 MoE</td></tr>
+      <tr><td>MoE</td><td>256 路由专家（选 8）+ 1 共享专家，expert dim 512</td></tr>
+      <tr><td>上下文</td><td>原生 1,048,576 Token（前代 Qwen3.8-27B 为 262K）</td></tr>
+      <tr><td>输入 / 输出</td><td>文本 / 图像 / 视频输入，文本输出</td></tr>
+      <tr><td>推理强度</td><td>xhigh / high（默认）/ low / off 四档</td></tr>
+      <tr><td>许可证</td><td>Apache 2.0（可免费商用）</td></tr>
+    </tbody>
+  </table></div>
+  <div class="verdict"><h4>本章判断</h4><p>估显存要同时看完整 checkpoint（56.82B）、GPU 常驻部分、主机内存和运行时缓存——直接拿 35B 乘量化位数会漏掉 PLE 大表和 MTP。「激活 3B」省的是计算量，不是存储量。</p></div>
+</section>
+
+<section id="s03" data-nav="第三方基准表现">
+  <h2><span class="num">03</span>第三方基准表现</h2>
+  <p class="sub">Artificial Analysis 怎么给它排位。</p>
+  <p>全球权威第三方评测平台 Artificial Analysis 在发布首日给出成绩：在最高推理强度（xhigh）下，Qwen4-35B-A3B 的 AA 智能指数为 25 分——这是目前 150B 参数以下、且激活参数低于 5B 的模型中的最高分。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 412" role="img" aria-label="AA 智能指数横向条形图：Qwen4-35B-A3B 与同级及更大模型对比">
+        <!-- 刻度标签（条形图不画贯穿网格线，避免穿字） -->
+        <text x="280" y="398" text-anchor="middle" font-size="11" fill="#4A505A">20</text>
+        <text x="384" y="398" text-anchor="middle" font-size="11" fill="#4A505A">25</text>
+        <text x="488" y="398" text-anchor="middle" font-size="11" fill="#4A505A">30</text>
+        <text x="592" y="398" text-anchor="middle" font-size="11" fill="#4A505A">35</text>
+        <text x="696" y="398" text-anchor="middle" font-size="11" fill="#4A505A">40</text>
+        <text x="800" y="398" text-anchor="middle" font-size="11" fill="#4A505A">45</text>
+        <!-- 条形：x = 280 + (v-20)*20.8 -->
+        <text x="268" y="67" text-anchor="end" font-size="12" fill="#16181D">GPT-6.2 Astra（闭源旗舰）</text>
+        <rect x="280" y="52" width="436.8" height="20" rx="3" fill="#4A505A"/>
+        <text x="724.8" y="67" text-anchor="start" font-size="12" fill="#4A505A">62</text>
+        <text x="268" y="109" text-anchor="end" font-size="12" fill="#16181D">Claude Opus 5.5（闭源旗舰）</text>
+        <rect x="280" y="94" width="405.6" height="20" rx="3" fill="#4A505A"/>
+        <text x="693.6" y="109" text-anchor="start" font-size="12" fill="#4A505A">59</text>
+        <text x="268" y="151" text-anchor="end" font-size="12" fill="#16181D">Qwen4-Max（同门旗舰）</text>
+        <rect x="280" y="136" width="239.2" height="20" rx="3" fill="#B45309"/>
+        <text x="527.2" y="151" text-anchor="start" font-size="12" fill="#4A505A">43</text>
+        <text x="268" y="193" text-anchor="end" font-size="12" fill="#16181D">Qwen3.8-Flash-Next</text>
+        <rect x="280" y="178" width="166.4" height="20" rx="3" fill="#0F766E"/>
+        <text x="454.4" y="193" text-anchor="start" font-size="12" fill="#4A505A">28</text>
+        <text x="268" y="235" text-anchor="end" font-size="12" fill="#16181D">Qwen4-35B-A3B（本文主角）</text>
+        <rect x="280" y="220" width="104" height="20" rx="3" fill="#B45309"/>
+        <text x="392" y="235" text-anchor="start" font-size="12" fill="#4A505A">25</text>
+        <text x="268" y="277" text-anchor="end" font-size="12" fill="#16181D">Ling-3.2-air（124B）</text>
+        <rect x="280" y="262" width="62.4" height="20" rx="3" fill="#0F766E"/>
+        <text x="350.4" y="277" text-anchor="start" font-size="12" fill="#4A505A">23</text>
+        <text x="268" y="319" text-anchor="end" font-size="12" fill="#16181D">Inkling 2 Mini / Qwen3.8-27B</text>
+        <rect x="280" y="304" width="41.6" height="20" rx="3" fill="#0F766E"/>
+        <text x="329.6" y="319" text-anchor="start" font-size="12" fill="#4A505A">20</text>
+        <text x="280" y="345" text-anchor="start" font-size="11" fill="#4A505A">横轴：AA 智能指数（Artificial Analysis，xhigh 档）</text>
+      </svg>
+    </div>
+    <figcaption><b>图 2 · AA 智能指数对比。</b>Qwen4-35B-A3B（25）领先所有同尺寸模型 5 分，超过 124B 的 Ling-3.2-air（23）；但闭源旗舰与同门 Qwen4-Max 仍在更高档位。<span class="src">来源：Artificial Analysis、Kingy AI 基准榜单，2026 [一手]</span></figcaption>
+  </figure>
+  <div class="grid2">
+    <div class="card blue"><h3>领先之处</h3><p>相比 Qwen3.8-27B，提升最大的是 Terminal-Bench 4.1（+16 分）与 CritPt v2（+10 分），主要来自智能体与科学类评测；AA-Briefcase 拿到 1,486 Elo，在同尺寸模型中领先。</p></div>
+    <div class="card red"><h3>唯一明显退步</h3><p>HLE-Diamond 是唯一实质性回退项（−4 分）。这说明 3B 激活参数的知识密度上限，在极少数纯推理题上仍会被百亿级稠密模型反超。</p></div>
+  </div>
+  <div class="verdict"><h4>本章判断</h4><p>第三方榜单确认了它的「越级」定位：在 150B 以下、激活 5B 以下的开源模型里它是智能指数最高的一个。但要注意，官方发布图只放了四款模型，没有覆盖全部主流闭源与开源模型，不能据此给出综合排名。</p></div>
+</section>
+
+<section id="s04" data-nav="官方基准横评">
+  <h2><span class="num">04</span>官方基准横评</h2>
+  <p class="sub">12 项评测里，它到底赢在哪、输在哪。</p>
+  <p>官方发布图把 Qwen4-35B-A3B 与三款对照模型同台打榜：上一代稠密模型 Qwen3.8-27B、体量约三倍的 Qwen3.8-Flash-Next、海外同级 Inkling2 Mini。成绩不是「全线碾压」，而是典型的「专精突围」。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 812" role="img" aria-label="官方 12 项基准对比条形图，纵轴共用 0 到 100 刻度">
+        <!-- 网格：scale 0-100，x = 240 + v*6.6 -->
+        <line x1="240" y1="128" x2="240" y2="760" stroke="#EFEBE2"/>
+        <line x1="339" y1="128" x2="339" y2="760" stroke="#EFEBE2"/>
+        <line x1="438" y1="128" x2="438" y2="760" stroke="#EFEBE2"/>
+        <line x1="537" y1="128" x2="537" y2="760" stroke="#EFEBE2"/>
+        <line x1="636" y1="128" x2="636" y2="760" stroke="#EFEBE2"/>
+        <line x1="735" y1="128" x2="735" y2="760" stroke="#EFEBE2"/>
+        <line x1="834" y1="128" x2="834" y2="760" stroke="#EFEBE2"/>
+        <line x1="933" y1="128" x2="933" y2="760" stroke="#EFEBE2"/>
+        <text x="240" y="798" text-anchor="middle" font-size="11" fill="#4A505A">0</text>
+        <text x="339" y="798" text-anchor="middle" font-size="11" fill="#4A505A">15</text>
+        <text x="438" y="798" text-anchor="middle" font-size="11" fill="#4A505A">30</text>
+        <text x="537" y="798" text-anchor="middle" font-size="11" fill="#4A505A">45</text>
+        <text x="636" y="798" text-anchor="middle" font-size="11" fill="#4A505A">60</text>
+        <text x="735" y="798" text-anchor="middle" font-size="11" fill="#4A505A">75</text>
+        <text x="834" y="798" text-anchor="middle" font-size="11" fill="#4A505A">90</text>
+        <!-- 图例 -->
+        <rect x="240" y="30" width="12" height="12" rx="2" fill="#B45309"/>
+        <text x="258" y="40" font-size="11" fill="#16181D">Qwen4-35B-A3B</text>
+        <rect x="380" y="30" width="12" height="12" rx="2" fill="#0F766E"/>
+        <text x="398" y="40" font-size="11" fill="#16181D">Qwen3.8-Flash-Next</text>
+        <rect x="540" y="30" width="12" height="12" rx="2" fill="#4A505A"/>
+        <text x="558" y="40" font-size="11" fill="#16181D">Qwen3.8-27B</text>
+        <rect x="660" y="30" width="12" height="12" rx="2" fill="#6D3FB5"/>
+        <text x="678" y="40" font-size="11" fill="#16181D">Inkling2 Mini</text>
+        <!-- DeepSWE v1.1 -->
+        <text x="228" y="89" text-anchor="end" font-size="12" fill="#16181D">DeepSWE v1.1</text>
+        <rect x="240" y="78" width="407.9" height="10" rx="2" fill="#B45309"/>
+        <rect x="240" y="90" width="387.4" height="10" rx="2" fill="#0F766E"/>
+        <rect x="240" y="102" width="278.5" height="10" rx="2" fill="#4A505A"/>
+        <rect x="240" y="114" width="318.1" height="10" rx="2" fill="#6D3FB5"/>
+        <!-- Terminal Bench 4.1 -->
+        <text x="228" y="161" text-anchor="end" font-size="12" fill="#16181D">Terminal Bench 4.1</text>
+        <rect x="240" y="150" width="139.9" height="10" rx="2" fill="#B45309"/>
+        <text x="387.9" y="160" text-anchor="start" font-size="10" fill="#4A505A">21.2</text>
+        <rect x="240" y="162" width="159.7" height="10" rx="2" fill="#0F766E"/>
+        <text x="407.7" y="172" text-anchor="start" font-size="10" fill="#4A505A">24.2</text>
+        <rect x="240" y="174" width="37.0" height="10" rx="2" fill="#4A505A"/>
+        <text x="285" y="184" text-anchor="start" font-size="10" fill="#4A505A">5.6</text>
+        <rect x="240" y="186" width="37.0" height="10" rx="2" fill="#6D3FB5"/>
+        <text x="285" y="196" text-anchor="start" font-size="10" fill="#4A505A">5.6</text>
+        <!-- FrontierCode-AA 2.0 -->
+        <text x="228" y="233" text-anchor="end" font-size="12" fill="#16181D">FrontierCode-AA 2.0</text>
+        <rect x="240" y="222" width="106.3" height="10" rx="2" fill="#B45309"/>
+        <text x="354.3" y="232" text-anchor="start" font-size="10" fill="#4A505A">16.1</text>
+        <rect x="240" y="234" width="178.9" height="10" rx="2" fill="#0F766E"/>
+        <text x="414" y="244" text-anchor="start" font-size="10" fill="#4A505A">27.1</text>
+        <rect x="240" y="246" width="98.3" height="10" rx="2" fill="#4A505A"/>
+        <text x="346.3" y="256" text-anchor="start" font-size="10" fill="#4A505A">14.9</text>
+        <rect x="240" y="258" width="99.7" height="10" rx="2" fill="#6D3FB5"/>
+        <text x="347.7" y="268" text-anchor="start" font-size="10" fill="#4A505A">15.1</text>
+        <!-- NL2Repo -->
+        <text x="228" y="305" text-anchor="end" font-size="12" fill="#16181D">NL2Repo</text>
+        <rect x="240" y="294" width="341.2" height="10" rx="2" fill="#B45309"/>
+        <rect x="240" y="306" width="317.5" height="10" rx="2" fill="#0F766E"/>
+        <rect x="240" y="318" width="279.2" height="10" rx="2" fill="#4A505A"/>
+        <rect x="240" y="330" width="275.9" height="10" rx="2" fill="#6D3FB5"/>
+        <!-- Work360 -->
+        <text x="228" y="377" text-anchor="end" font-size="12" fill="#16181D">Work360</text>
+        <rect x="240" y="366" width="283.1" height="10" rx="2" fill="#B45309"/>
+        <rect x="240" y="378" width="288.4" height="10" rx="2" fill="#0F766E"/>
+        <rect x="240" y="390" width="244.9" height="10" rx="2" fill="#4A505A"/>
+        <rect x="240" y="402" width="200.6" height="10" rx="2" fill="#6D3FB5"/>
+        <!-- APEX Agents v1.1 -->
+        <text x="228" y="449" text-anchor="end" font-size="12" fill="#16181D">APEX Agents v1.1</text>
+        <rect x="240" y="438" width="389.4" height="10" rx="2" fill="#B45309"/>
+        <rect x="240" y="450" width="402.6" height="10" rx="2" fill="#0F766E"/>
+        <rect x="240" y="462" width="313.5" height="10" rx="2" fill="#4A505A"/>
+        <rect x="240" y="474" width="335.9" height="10" rx="2" fill="#6D3FB5"/>
+        <!-- AutomationBench-AA -->
+        <text x="228" y="521" text-anchor="end" font-size="12" fill="#16181D">AutomationBench-AA</text>
+        <rect x="240" y="510" width="382.1" height="10" rx="2" fill="#B45309"/>
+        <rect x="240" y="522" width="368.9" height="10" rx="2" fill="#0F766E"/>
+        <rect x="240" y="534" width="318.1" height="10" rx="2" fill="#4A505A"/>
+        <rect x="240" y="546" width="275.9" height="10" rx="2" fill="#6D3FB5"/>
+        <!-- HealthBench Professional -->
+        <text x="228" y="593" text-anchor="end" font-size="12" fill="#16181D">HealthBench Professional</text>
+        <rect x="240" y="582" width="312.8" height="10" rx="2" fill="#B45309"/>
+        <rect x="240" y="594" width="229.7" height="10" rx="2" fill="#0F766E"/>
+        <rect x="240" y="606" width="196.7" height="10" rx="2" fill="#4A505A"/>
+        <rect x="240" y="618" width="301.6" height="10" rx="2" fill="#6D3FB5"/>
+        <!-- GPQA -->
+        <text x="228" y="665" text-anchor="end" font-size="12" fill="#16181D">GPQA</text>
+        <rect x="240" y="654" width="573.5" height="10" rx="2" fill="#B45309"/>
+        <rect x="240" y="666" width="605.2" height="10" rx="2" fill="#0F766E"/>
+        <rect x="240" y="678" width="588.7" height="10" rx="2" fill="#4A505A"/>
+        <rect x="240" y="690" width="573.5" height="10" rx="2" fill="#6D3FB5"/>
+        <!-- VideoIndex -->
+        <text x="228" y="737" text-anchor="end" font-size="12" fill="#16181D">VideoIndex</text>
+        <rect x="240" y="726" width="349.1" height="10" rx="2" fill="#B45309"/>
+        <rect x="240" y="738" width="339.2" height="10" rx="2" fill="#0F766E"/>
+        <rect x="240" y="750" width="342.5" height="10" rx="2" fill="#4A505A"/>
+        <rect x="240" y="762" width="290.4" height="10" rx="2" fill="#6D3FB5"/>
+      </svg>
+    </div>
+    <figcaption><b>图 3 · 官方 10 项基准（纵轴共用 0—100 刻度）。</b>橙=Qwen4-35B-A3B、青=Qwen3.8-Flash-Next、灰=Qwen3.8-27B、紫=Inkling2 Mini。它在 DeepSWE / NL2Repo / AutomationBench / HealthBench / VideoIndex 领先；GPQA 上落后 Flash-Next。具体数值以下表为准；ChartoGraphy 与 AA-Briefcase（Elo 单位）未列入本图。<span class="src">来源：Qwen 官方发布图，2026</span></figcaption>
+  </figure>
+  <div class="tw"><table>
+    <caption>表 2 · 12 项基准完整数据</caption>
+    <thead><tr><th>测试</th><th class="num">Qwen4-35B-A3B</th><th class="num">Flash-Next</th><th class="num">Qwen3.8-27B</th><th class="num">Inkling2 Mini</th></tr></thead>
+    <tbody>
+      <tr><td>DeepSWE v1.1</td><td class="num"><b>61.8</b></td><td class="num">58.7</td><td class="num">42.2</td><td class="num">48.2</td></tr>
+      <tr><td>Terminal Bench 4.1</td><td class="num">21.2</td><td class="num"><b>24.2</b></td><td class="num">5.6</td><td class="num">5.6</td></tr>
+      <tr><td>FrontierCode-AA 2.0</td><td class="num">16.1</td><td class="num"><b>27.1</b></td><td class="num">14.9</td><td class="num">15.1</td></tr>
+      <tr><td>NL2Repo</td><td class="num"><b>51.7</b></td><td class="num">48.1</td><td class="num">42.3</td><td class="num">41.8</td></tr>
+      <tr><td>Work360</td><td class="num">42.9</td><td class="num"><b>43.7</b></td><td class="num">37.1</td><td class="num">30.4</td></tr>
+      <tr><td>APEX Agents v1.1</td><td class="num">59.0</td><td class="num"><b>61.0</b></td><td class="num">47.5</td><td class="num">50.9</td></tr>
+      <tr><td>AA-Briefcase v1.1（Elo）</td><td class="num">1486</td><td class="num"><b>1567</b></td><td class="num">1391</td><td class="num">1263</td></tr>
+      <tr><td>AutomationBench-AA</td><td class="num"><b>57.9</b></td><td class="num">55.9</td><td class="num">48.2</td><td class="num">41.8</td></tr>
+      <tr><td>HealthBench Professional</td><td class="num"><b>47.4</b></td><td class="num">34.8</td><td class="num">29.8</td><td class="num">45.7</td></tr>
+      <tr><td>GPQA</td><td class="num">86.9</td><td class="num"><b>91.7</b></td><td class="num">89.2</td><td class="num">86.9</td></tr>
+      <tr><td>ChartoGraphy</td><td class="num"><b>27.8</b></td><td class="num">24.6</td><td class="num">27.8</td><td class="num">22.1</td></tr>
+      <tr><td>VideoIndex</td><td class="num"><b>52.9</b></td><td class="num">51.4</td><td class="num">51.9</td><td class="num">44.0</td></tr>
+    </tbody>
+ </table></div>
+  <div class="verdict"><h4>本章判断</h4><p>与 3 倍体量的 Flash-Next 相比，12 项刚好各赢 6 项：代码工程、工作流自动化、医疗推理、图表与视频理解领先；而 Terminal Bench、FrontierCode、GPQA 等纯智力密度任务落后。3B 激活参数决定了它的知识密度上限，但在「高频干活」场景已具备跨级单挑实力。注意各行只适合在同一测试内比较，AA-Briefcase 是 Elo 单位，不能与其他分数直接平均。</p></div>
+</section>
+
+<section id="s05" data-nav="部署门槛与实测速度">
+  <h2><span class="num">05</span>部署门槛与实测速度</h2>
+  <p class="sub">「单卡就能跑」成立吗？前提是什么。</p>
+  <p>发布当天最大的卖点是「量化后单卡可跑」。但它成立的前提是：把 20B 的 n-gram 查表（PLE）挪出显存——放到主机内存甚至 NVMe 上按需读取。未量化权重约 105.84 GiB，直接按 35B 估显存会严重低估。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 380" role="img" aria-label="各硬件平台实测生成速度横向条形图">
+        <!-- 网格：scale 0-200，x = 260 + v*3.2 -->
+        <!-- 条形图不画贯穿网格线，刻度标签置于底部 -->
+        <text x="260" y="362" text-anchor="middle" font-size="11" fill="#4A505A">0</text>
+        <text x="420" y="362" text-anchor="middle" font-size="11" fill="#4A505A">50</text>
+        <text x="580" y="362" text-anchor="middle" font-size="11" fill="#4A505A">100</text>
+        <text x="740" y="362" text-anchor="middle" font-size="11" fill="#4A505A">150</text>
+        <text x="900" y="362" text-anchor="middle" font-size="11" fill="#4A505A">200</text>
+        <!-- 条形：x = 260 + v*3.2 -->
+        <text x="248" y="65" text-anchor="end" font-size="12" fill="#16181D">RTX 3090 · 4-bit · MTP 投机解码</text>
+        <rect x="260" y="52" width="394.6" height="20" rx="3" fill="#B45309"/>
+        <text x="662.6" y="67" text-anchor="start" font-size="12" fill="#4A505A">123.3 t/s</text>
+        <text x="248" y="111" text-anchor="end" font-size="12" fill="#16181D">RTX 5060 Ti · 20 万 Token 长上下文</text>
+        <rect x="260" y="98" width="271.4" height="20" rx="3" fill="#0F766E"/>
+        <text x="539.4" y="113" text-anchor="start" font-size="12" fill="#4A505A">84.8 t/s</text>
+        <text x="248" y="157" text-anchor="end" font-size="12" fill="#16181D">M5 Ultra 96GB · 8-bit</text>
+        <rect x="260" y="144" width="272.0" height="20" rx="3" fill="#2F6FB0"/>
+        <text x="540" y="159" text-anchor="start" font-size="12" fill="#4A505A">85.0 t/s</text>
+        <text x="248" y="203" text-anchor="end" font-size="12" fill="#16181D">M3 Max 128GB · 4-bit</text>
+        <rect x="260" y="190" width="233.6" height="20" rx="3" fill="#2F6FB0"/>
+        <text x="501.6" y="205" text-anchor="start" font-size="12" fill="#4A505A">73 t/s</text>
+        <text x="248" y="249" text-anchor="end" font-size="12" fill="#16181D">RTX 5070 Ti · Q4_K_XL · 256K 上下文</text>
+        <rect x="260" y="236" width="144.0" height="20" rx="3" fill="#0F766E"/>
+        <text x="412" y="251" text-anchor="start" font-size="12" fill="#4A505A">45 t/s</text>
+        <text x="248" y="295" text-anchor="end" font-size="12" fill="#16181D">双 V100 · 64GB 显存</text>
+        <rect x="260" y="282" width="254.4" height="20" rx="3" fill="#6D3FB5"/>
+        <text x="522.4" y="297" text-anchor="start" font-size="12" fill="#4A505A">79.5 t/s</text>
+        <text x="260" y="330" text-anchor="start" font-size="11" fill="#4A505A">横轴：生成速度（tokens/s），仅供量级参考</text>
+      </svg>
+    </div>
+    <figcaption><b>图 4 · 社区晒单速度汇总。</b>都是单并发、单请求的 decode 侧数字；框架维护方的「全流程输出速率」口径不同（含 prefill），抄参数前务必看清。<span class="src">来源：Reddit LocalLLaMA、llamaperf.com、智东西实测转述，2026 [二手]</span></figcaption>
+  </figure>
+  <div class="tw"><table>
+    <caption>表 3 · 量化版本与硬件门槛</caption>
+    <thead><tr><th>版本</th><th class="num">体积</th><th>适用硬件</th><th>备注</th></tr></thead>
+    <tbody>
+      <tr><td>UD-Q4_K_XL</td><td class="num">约 20 GB</td><td>24GB 显存（3090/4090）或 32GB 内存 Mac</td><td>精度与速度最均衡</td></tr>
+      <tr><td>UD-Q3_K_XL / UD-IQ2_XXS</td><td class="num">12—16 GB</td><td>16GB 显存（4060 Ti 16G/4080）</td><td>配合系统内存分担专家权重</td></tr>
+      <tr><td>3-bit 动态量化</td><td class="num">18 GB 内存</td><td>18GB 内存 + 20GB SSD</td><td>Unsloth 官方方案，注意力/路由层保留高精度</td></tr>
+      <tr><td>NVFP4（SGLang 配方）</td><td class="num">约 44 GiB</td><td>32GB RTX 5090 / DGX Spark</td><td>PLE 表留 GPU，另留 27—31 GiB 空闲</td></tr>
+    </tbody>
+  </table></div>
+  <div class="grid2">
+    <div class="card blue"><h3>单卡路线的机关</h3><p>RTX 5090 + SGLang：NVFP4 量化，全部专家留显存，只把 FP8 的 PLE 表放主机内存（另需约 25 GiB），实测峰值显存约 27.7 GiB。Mac 侧用「拆表到硬盘」的省内存版：14.1GB PLE 走磁盘按需读取，RAM 实占约 21.9GB。</p></div>
+    <div class="card red"><h3>别误解「激活 3B」</h3><p>3B 是算力口径：每个 Token 在 256 个专家里只挑 8 个参与计算，省的是计算量，不是存储。未被选中的专家照样躺在显存里待命。只按 3B 估显存，会得出「老笔记本随便跑」的错误结论。</p></div>
+  </div>
+  <div class="verdict"><h4>本章判断</h4><p>单卡可跑是真的，但「稳定入口」是 32GB 级（RTX 5090 或 32GB 内存的 Mac），16—24GB 档要靠专家层卸载到内存。MoE 的卸载收益在这里特别明显：因为每次只激活 3B，即使部分专家走内存带宽，吐字速度依然能稳在每秒几十 Token。</p></div>
+</section>
+
+<section id="s06" data-nav="社区接入实践">
+  <h2><span class="num">06</span>社区接入实践</h2>
+  <p class="sub">发布首日，社区已经跑出了哪些玩法、踩了哪些坑。</p>
+  <p>Unsloth 在官方公告发出后几分钟内放出动态量化版（unsloth/Qwen4-35B-A3B-GGUF），llama.cpp、Ollama、MLX、LiteRT-LM 同步跟进。社区实测集中在三类场景：本地编码助手、多模态创作演示、以及接入 Codex CLI / Claude Code 类终端工具。</p>
+  <h3>本地起服务：Ollama 与 llama.cpp</h3>
+  <p>Ollama 路线最省事，一条命令直接从 Hugging Face 拉 GGUF 权重；llama.cpp 路线适合想开 MTP 投机解码、精细控制显存分配的用户。</p>
+  <pre><code># 方式一：Ollama（1 分钟跑通）
+ollama run hf.co/unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL
+# 16GB 显存玩家把后缀换成 UD-Q3_K_XL 或 UD-IQ2_XXS
+# 进去后记得拉大上下文：/set parameter num_ctx 32768
+
+# 方式二：llama.cpp（开 MTP 加速，约 1.3 倍解码速度）
+llama-server \
+  -hf unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL \
+  -ngl 99 -fa on --jinja -c 32768 \
+  --spec-type draft-mtp --spec-draft-n-max 2 \
+  --temp 1.0 --top-p 0.95 --top-k 20</code></pre>
+  <p>16GB 显存装不下 4-bit 版时，加 <code>-ot ".ffn_.*_exps.=CPU"</code>：把注意力层与路由层锁在显存，只把体积大的专家层丢给系统内存。因为每次只激活 3B，走内存带宽的速度依然跟手。</p>
+  <h3>四档思考控制：reasoning_effort</h3>
+  <p>模型默认开启思考（默认档位 high），通过 <code>reasoning_effort</code> 在 xhigh / high / low / off 之间切换；思维链条比前代精简，官方称能降低多轮智能体任务的交互轮次与 Token 消耗。</p>
+  <div class="tw"><table>
+    <caption>表 4 · 推理强度档位与推荐采样参数</caption>
+    <thead><tr><th>档位</th><th>适用场景</th><th>采样参数（官方建议）</th></tr></thead>
+    <tbody>
+      <tr><td>xhigh</td><td>最重视质量的复杂任务</td><td>思考模式：temp 1.0 / top_p 0.95 / top_k 20 / min_p 0</td></tr>
+      <tr><td>high（默认）</td><td>常规任务</td><td>同上</td></tr>
+      <tr><td>low</td><td>只需少量思考的快速响应</td><td>同上</td></tr>
+      <tr><td>off</td><td>完全关闭思考</td><td>指令模式：temp 0.7 / top_p 0.8 / presence_penalty 1.5</td></tr>
+    </tbody>
+  </table></div>
+  <h3>社区踩坑清单</h3>
+  <div class="tw"><table>
+    <caption>表 5 · 发布首周社区反馈的高频坑</caption>
+    <thead><tr><th>症状</th><th>根因</th><th>修法</th></tr></thead>
+    <tbody>
+      <tr><td>llama-server 关思考报 HTTP 500</td><td>单独传 <code>chat_template_kwargs.reasoning_effort</code> 冲突</td><td>改用顶层 <code>{"reasoning_effort": "off"}</code> 或启动加 <code>--reasoning off</code></td></tr>
+      <tr><td>MTP 深度拉满反而变慢</td><td>draft token 过多浪费验证开销</td><td>全显存内用 <code>--spec-draft-n-max 2</code> 最快，3 和 4 反而慢</td></tr>
+      <tr><td>上下文堆到 400K 后速度明显掉</td><td>消费级硬件内存带宽有限</td><td>每完成一个独立模块重开会话，上下文控制在 100K 以内</td></tr>
+      <tr><td>多轮工具调用频繁写错路径</td><td>为省时间把思考关到 low/off，分析不足导致重试</td><td>不要随便调低 <code>reasoning_effort</code>，官方明确提醒总耗时反而更高</td></tr>
+      <tr><td>32GB Mac 直接下原版装不下</td><td>未拆表的完整版含 14.1GB PLE</td><td>选「PLE 拆到硬盘」的省内存版，RAM 实占约 21.9GB</td></tr>
+      <tr><td>速度数字互相打架</td><td>「全流程输出速率」含 prefill，晒单只算 decode 侧</td><td>抄参数前看清口径，两者差一倍多</td></tr>
+    </tbody>
+  </table></div>
+  <div class="verdict"><h4>本章判断</h4><p>社区实践印证了它的定位：接进编码工具、控制上下文规模、保持思考档位，就能当「本地日常编码底座」用。它受欢迎的真正原因不是参数更大，而是卡在消费级硬件甜点位——7—8B 模型干活犯蠢、70B+ 塞不进单卡，而它刚好两边都不占。</p></div>
+</section>
+
+<section id="s07" data-nav="服务端部署与官方配方">
+  <h2><span class="num">07</span>服务端部署与官方配方</h2>
+  <p class="sub">生产环境怎么把它拉起来。</p>
+  <p>发布首日，vLLM、SGLang、TokenSpeed 三大服务端引擎全部给出官方 Recipe，另有 llama.cpp、Ollama、Unsloth、MLX、LiteRT-LM 覆盖本地端侧。生产部署建议直接用各框架针对该模型的专用配方，而不是通用启动参数。</p>
+  <div class="tw"><table>
+    <caption>表 6 · 服务端引擎与关键配置要点</caption>
+    <thead><tr><th>引擎 / 平台</th><th>关键配置</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr><td>SGLang</td><td>NVFP4 + <code>--no-ple-offload-embedding</code>，MTP 走 EAGLE/NEXTN</td><td>RTX 5090 / DGX Spark / MI350X 均有配方；AMD 侧用 AITER 栈</td></tr>
+      <tr><td>vLLM</td><td>BF16 权重 + NVFP4 KV + FP8 QSA indexer + MTP-3</td><td>配 <code>VLLM_BATCH_INVARIANT=1</code> 可做零失配 RL（见下）</td></tr>
+      <tr><td>TokenSpeed</td><td>官方 Recipe 直接拉起</td><td>首日同步支持</td></tr>
+      <tr><td>ms-swift</td><td>Day-0 支持微调</td><td>魔搭官方训练框架，配套 Megatron 环境</td></tr>
+      <tr><td>Qwen Cloud API</td><td>模型名 <code>qwen4-35b-a3b</code></td><td>托管 API 即将上线；本地跑不动时的云端兜底</td></tr>
+    </tbody>
+  </table></div>
+  <h3>一个值得注意的工程信号：零失配 RL</h3>
+  <p>vLLM 团队披露了一个细节：在默认配置（<code>VLLM_BATCH_INVARIANT=0</code>）下，Qwen4-35B-A3B 的 rollout 与训练器之间约 97.8% 的生成 Token 会出现数值分歧；打开 batch invariant 后，在 8×GB200 上跑 DAPO-Math-17K 训练可做到 0 / 682,536 个 rollout-trainer 位级失配。这说明该模型的 MoE 路由对批处理顺序敏感——做 RL 训练或需要确定性复现的场景，必须显式开启该开关。</p>
+  <h3>API 调用要点</h3>
+  <p>模型默认思考模式，思考内容会先生成再输出最终回答。关闭思考时注意框架差异：本地推理框架用 <code>chat_template_kwargs</code> 包裹，而 Qwen Cloud API 要求直接传顶层 <code>"enable_thinking": false</code>，不要包裹。</p>
+  <pre><code>from openai import OpenAI
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="EMPTY")
+resp = client.chat.completions.create(
+    model=client.models.list().data[0].id,
+    messages=[{"role": "user", "content": "Give me three primes above 100."}],
+    temperature=1.0, top_p=0.95,
+    extra_body={"top_k": 20,
+                "chat_template_kwargs": {"reasoning_effort": "high"}})
+# 关思考：本地框架用 chat_template_kwargs.enable_thinking=False
+# Qwen Cloud API 则直接顶层传 "enable_thinking": False</code></pre>
+  <div class="verdict"><h4>本章判断</h4><p>生态适配速度是这次发布最被低估的部分：从权重上线到全框架 Recipe 齐备只用了不到一天。「零失配 RL」的披露也提示：MoE 路由的批处理敏感性是真实工程问题，做微调或 RL 的团队要把它写进部署规范。</p></div>
+</section>
+
+<section id="s08" data-nav="局限与失效边界">
+  <h2><span class="num">08</span>局限与失效边界</h2>
+  <p class="sub">第三方榜单也暴露了它的短板。</p>
+  <p>Artificial Analysis 的评测给出一组不太好听但必须正视的数字：这个模型「单项任务运行速度明显较慢，且输出非常冗长」。完成指数中每项任务平均需要 14.3 分钟，而同类模型的中位数是 5.3 分钟；完整测试中生成了 1.75 亿输出 Token，几乎是典型输出量（中位 9590 万）的两倍。</p>
+  <div class="grid2">
+    <div class="card red"><h3>冗长是结构性的</h3><p>默认开启思考 + xhigh 档位会放大输出量。虽然官方称思维链条比前代精简，但绝对输出量仍是同类中位数的约两倍。对按时长或 Token 计费敏感的场景，这是真实成本。</p></div>
+    <div class="card red"><h3>纯智力密度有代差</h3><p>Terminal Bench 4.1 只解决 21.2% 的任务，同门旗舰 Qwen4-Max 是 47.5%；FrontierCode-AA 2.0（16.1）与 GPQA（86.9）也明显落后更大模型。最难的底层架构攻坚仍应留给云端旗舰。</p></div>
+  </div>
+  <div class="tw"><table>
+    <caption>表 7 · 已知局限清单</caption>
+    <thead><tr><th>局限</th><th>证据</th><th>工程含义</th></tr></thead>
+    <tbody>
+      <tr><td>输出冗长、单任务慢</td><td>AA 实测：14.3 分钟/任务 vs 同类中位 5.3 分钟；输出 Token 约为中位 2 倍 [一手]</td><td>高并发在线服务需评估吞吐；简单任务建议切 low/off 档</td></tr>
+      <tr><td>长上下文速度拐点</td><td>Reddit 社区实测：上下文超 400K 后 prefill 与吐字速度明显下降 [二手]</td><td>「支持 1M」不等于「1M 一样便宜」；按模块重开会话</td></tr>
+      <tr><td>Terminal/前沿编码落后</td><td>Terminal Bench 21.2 vs Qwen4-Max 47.5；FrontierCode 16.1 vs 27.1 [一手]</td><td>极端终端连续操作任务不适合本地独自承担</td></tr>
+      <tr><td>HLE-Diamond 回退</td><td>AA 对比前代 −4 分，唯一实质性退步项 [一手]</td><td>极少数高难推理题上知识密度仍是瓶颈</td></tr>
+      <tr><td>发布物料小乌龙</td><td>某处介绍文案曾把参数误写为 56B（实为 35B 主干 + 20B PLE + 0.86B MTP）[二手]</td><td>以模型卡与 config.json 为准，勿信二手转述</td></tr>
+      <tr><td>官方横评覆盖面窄</td><td>发布图只放 4 款模型，harness 与推理预算未统一标明 [一手]</td><td>不能据此给出综合排名；需等第三方独立复测</td></tr>
+    </tbody>
+  </table></div>
+  <div class="verdict"><h4>本章判断</h4><p>它的短板集中在「密度」与「效率」两侧：3B 激活参数封死了纯推理题的上限，默认思考模式又放大了输出量。选型时把「日常编码 + 工作流自动化」交给它，把「 hardest 攻坚」留给云端旗舰，是更稳的用法。</p></div>
+</section>
+
+<section id="s09" data-nav="选型决策树">
+  <h2><span class="num">09</span>选型决策树</h2>
+  <p class="sub">什么场景该用它，什么场景不该。</p>
+  <p>结合基准数据与社区实测，可以画出一棵简单的选型决策树：先看任务类型，再看数据敏感度，最后看硬件预算。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 460" role="img" aria-label="Qwen4-35B-A3B 选型决策树">
+        <!-- 根节点 -->
+        <rect x="330" y="24" width="300" height="52" rx="8" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="480" y="46" text-anchor="middle" font-size="13" font-weight="600" fill="#8F3F06">任务是否涉密 / 需本地化？</text>
+        <text x="480" y="64" text-anchor="middle" font-size="11" fill="#4A505A">内网项目、私有文档、断网环境</text>
+        <!-- 否分支 -->
+        <line x1="630" y1="50" x2="700" y2="50" stroke="#E3DFD6" stroke-width="1.5"/>
+        <text x="665" y="42" text-anchor="middle" font-size="12" fill="#4A505A">否</text>
+        <rect x="700" y="24" width="236" height="52" rx="8" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="818" y="46" text-anchor="middle" font-size="12" font-weight="600" fill="#8E1C16">云端旗舰接口</text>
+        <text x="818" y="64" text-anchor="middle" font-size="11" fill="#4A505A">最难攻坚：Claude Opus / GPT 级</text>
+        <!-- 是分支 -->
+        <line x1="480" y1="76" x2="480" y2="110" stroke="#E3DFD6" stroke-width="1.5"/>
+        <text x="492" y="98" font-size="12" fill="#4A505A">是</text>
+        <rect x="330" y="110" width="300" height="52" rx="8" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="480" y="132" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">任务类型是高频工程 / 自动化？</text>
+        <text x="480" y="150" text-anchor="middle" font-size="11" fill="#4A505A">代码工程、工作流、文档处理、多模态</text>
+        <!-- 否分支：纯推理 -->
+        <line x1="330" y1="136" x2="240" y2="136" stroke="#E3DFD6" stroke-width="1.5"/>
+        <text x="285" y="128" text-anchor="middle" font-size="12" fill="#4A505A">否（纯推理）</text>
+        <rect x="24" y="110" width="216" height="52" rx="8" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="132" y="132" text-anchor="middle" font-size="12" font-weight="600" fill="#8E1C16">更大稠密 / 旗舰模型</text>
+        <text x="132" y="150" text-anchor="middle" font-size="11" fill="#4A505A">GPQA、HLE 类知识密度题</text>
+        <!-- 是分支 -->
+        <line x1="480" y1="162" x2="480" y2="196" stroke="#E3DFD6" stroke-width="1.5"/>
+        <text x="492" y="184" font-size="12" fill="#4A505A">是</text>
+        <rect x="330" y="196" width="300" height="52" rx="8" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="480" y="218" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">硬件预算能否到 32GB 级？</text>
+        <text x="480" y="236" text-anchor="middle" font-size="11" fill="#4A505A">RTX 5090 / 32GB Mac / DGX Spark</text>
+        <!-- 否分支：低配 -->
+        <line x1="330" y1="222" x2="240" y2="222" stroke="#E3DFD6" stroke-width="1.5"/>
+        <text x="285" y="214" text-anchor="middle" font-size="12" fill="#4A505A">否（16—24GB）</text>
+        <rect x="24" y="196" width="216" height="52" rx="8" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="132" y="218" text-anchor="middle" font-size="12" font-weight="600" fill="#8F3F06">量化 + 专家层卸载</text>
+        <text x="132" y="236" text-anchor="middle" font-size="11" fill="#4A505A">Q3/IQ2 + 内存分担，仍可用</text>
+        <!-- 是分支：推荐 -->
+        <line x1="480" y1="248" x2="480" y2="282" stroke="#E3DFD6" stroke-width="1.5"/>
+        <text x="492" y="270" font-size="12" fill="#4A505A">是</text>
+        <rect x="330" y="282" width="300" height="52" rx="8" fill="#EAF4EA" stroke="#2E7D32"/>
+        <text x="480" y="304" text-anchor="middle" font-size="13" font-weight="600" fill="#1B5820">Qwen4-35B-A3B 本地底座</text>
+        <text x="480" y="322" text-anchor="middle" font-size="11" fill="#4A505A">NVFP4/Q4_K_XL + MTP，思考档位按需</text>
+        <!-- 底部提示 -->
+        <rect x="130" y="370" width="700" height="56" rx="8" fill="#EFEBE2" stroke="#E3DFD6"/>
+        <text x="480" y="393" text-anchor="middle" font-size="12" fill="#333941">经验法则：日常编码、代码审查、内网涉密项目、高频自动化脚本 → 用它；</text>
+        <text x="480" y="412" text-anchor="middle" font-size="12" fill="#333941">最难的底层架构攻坚、超长纯推理 → 留云端旗舰。两者按任务分流，而非二选一。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 5 · 选型决策树。</b>绿色为推荐路径，红色为不推荐，琥珀为视配置而定。核心判断顺序：数据敏感度 → 任务类型 → 硬件预算。<span class="src">来源：基于本文基准数据与社区实测的综合判断</span></figcaption>
+  </figure>
+  <div class="verdict"><h4>本章判断</h4><p>它不是「替代云端」的模型，而是「分流云端」的模型。把高频、涉密、可容忍分钟级延迟的工程任务切到本地，把 hardest 攻坚留给 API，是当前最划算的用法。</p></div>
+</section>
+
+<section id="s10" data-nav="结论与判断">
+  <h2><span class="num">10</span>结论与判断</h2>
+  <p class="sub">以下是观点，不是共识。</p>
+  <p>Qwen4-35B-A3B 是 Qwen4 系列开源化的第一步，也是「超稀疏激活 + 百万上下文」这套架构第一次真正落到消费级硬件上。它的意义不在刷新某项榜单，而在把「能本地跑的模型能力上限」又往上推了一格。</p>
+  <div class="grid2">
+    <div class="card green"><h3>它做对了什么</h3><p>架构上把线性注意力（GDN）与稀疏注意力（QSA）的混合方案开源化，用 20B n-gram 查表换知识容量、用 MTP 换解码速度；生态上首日全框架适配 + Apache 2.0；成本上把单任务压到 $0.55。三件事叠加，让它成为 50B 以下最顺手的本地底座候选。</p></div>
+    <div class="card red"><h3>它没解决什么</h3><p>输出冗长与单任务慢（14.3 分钟/任务）是结构性问题；纯智力密度（GPQA、FrontierCode）与旗舰仍有代差；官方横评只放 4 款模型、harness 未统一，综合排名需等第三方独立复测。</p></div>
+  </div>
+  <h3>三条可执行的判断</h3>
+  <ol class="steps">
+    <li><b>本地编码底座可以换</b>手头有 24GB 显存或 32GB 内存 Mac 的团队，值得用真实项目试跑两天：它替代的不是云端旗舰，而是「7—8B 本地小模型犯蠢」的那一段。</li>
+    <li><b>部署规范要写死三件事</b>思考档位不要随手调低（官方明确提醒总耗时反增）、上下文超 100K 按模块重开会话、速度数字抄之前先分清 prefill/decode 口径。</li>
+    <li><b>做 RL 微调先开 batch invariant</b>MoE 路由对批处理顺序敏感（默认 97.8% Token 失配），确定性训练必须设 <code>VLLM_BATCH_INVARIANT=1</code>。</li>
+  </ol>
+  <div class="callout"><p><b>一句话定位：</b>Qwen4-35B-A3B 是当前「激活 5B 以下、参数 150B 以下」开源模型里智能指数最高的一个——但它的正确用法是分流云端，而非替代云端。</p></div>
+</section>
+
+<section id="s11" data-nav="参考来源">
+  <h2><span class="num">11</span>参考来源</h2>
+  <p class="sub">按证据强度分组：一手为官方发布与第三方平台实测，二手为媒体与社区转述。</p>
+  <h3>一手来源</h3>
+  <ol class="refs">
+    <li>Qwen 官方发布：Qwen4-35B-A3B 模型卡与 12 项基准对比图（Hugging Face / ModelScope，Apache 2.0）<span class="t">· 2026-12-04</span></li>
+    <li>Artificial Analysis：Qwen4 35B A3B 评测页（Intelligence Index 25、单任务成本 $0.55、14.3 分钟/任务、输出冗长数据）<span class="t">· 2026-12-04</span></li>
+    <li>SGLang 官方 CookBook：Qwen4-35B-A3B 部署配方（DGX Spark / RTX 5090 / MI350X / NVFP4 + DFlash2）<span class="t">· 2026-12</span></li>
+    <li>vLLM Recipes：Qwen4-35B-A3B（含零失配 RL：VLLM_BATCH_INVARIANT、97.8% Token 失配数据）<span class="t">· 2026-12</span></li>
+    <li>Unsloth 文档：unsloth/Qwen4-35B-A3B-GGUF 动态量化版<span class="t">· 2026-12</span></li>
+    <li>Qwen 官方公众号：模型发布说明（架构、采样参数、reasoning_effort 四档、ms-swift 微调）<span class="t">· 2026-12-04</span></li>
+  </ol>
+  <h3>二手来源</h3>
+  <ol class="refs">
+    <li>智东西 / 腾讯新闻 / 超能网：发布首日报道（评测成绩、Unsloth 18GB 适配、RTX 3090 123.3 t/s 晒单）<span class="t">· 2026-12-04</span></li>
+    <li>RadixArk 技术分析：混合架构拆解与权重体积核算（56.82B 完整 checkpoint、106 GiB BF16）<span class="t">· 2026-12</span></li>
+    <li>知乎 / 什么值得买：单卡部署门槛分析（PLE 大表卸载、32GB 级稳定入口、速度口径之辨）<span class="t">· 2026-12</span></li>
+    <li>Reddit LocalLLaMA / llamaperf.com：社区实测速度汇总（RTX 5070 Ti 45 t/s、M3 Max 73 t/s、W6800 42 t/s）<span class="t">· 2026-12</span></li>
+    <li>Kingy AI / Kingy Labs：基准榜单与 Mac mini 本地实测（Qwen4-Max 43 分、Claude Opus 5.5 59 分、GPT-6.2 Astra 62 分）<span class="t">· 2026-12</span></li>
+    <li>网易 / ITBear：部署教程与避坑（llama-server 参数坑、MTP 深度、上下文拐点）<span class="t">· 2026-12</span></li>
+  </ol>
+  <p class="src">注：官方发布图仅覆盖 4 款模型，harness 与推理预算未统一标明；AA-Briefcase 为 Elo 单位。本文所有对比仅在同一测试内有效，不构成综合排名。</p>
+</section>
+
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Qwen4-35B-A3B：3B 激活撬动的越级实验</span>
+    <span class="copy">© 2026 研发中心</span>
+  </div>
+</footer>
+
+</body>
+</html>
