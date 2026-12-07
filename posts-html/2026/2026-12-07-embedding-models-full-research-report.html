@@ -1,0 +1,841 @@
+<!DOCTYPE html>
+<!--
+  ════════════════════════════════════════════════════════════════════════════
+  ai-research-doc · 骨架模板（风格唯一来源）
+  ════════════════════════════════════════════════════════════════════════════
+  用法：不要手抄本文件。用 scripts/build_doc.py 从这里读骨架：
+      python3 scripts/build_doc.py out.html --title "..." --kicker "..." \
+              --lead "..." --date 2026-12-04 --sections ch01.html ch02.html
+  或（不想用脚本时）复制本文件，把 main 里那个「章节占位标记」逐段替换为章节内容。
+  ⚠ 骨架正文里那个占位标记必须恰好出现 1 次 —— 注释里也不要再写它，
+    否则字符串替换会命中多次、成品内容静默翻倍（build_doc.py 会断言拦截）。
+
+  三条铁律：
+    1. 只用本文件已定义的 class，不要自造类名。自造类名 = 风格漂移。
+    2. 只用 :root 里已定义的 CSS 变量取色，SVG 里 fill/stroke 显式写 hex
+       （hex 必须来自 references/html-contract.md 的配色表）。
+    3. 零外部依赖：不引 CDN 字体 / 图标库 / 图表库 / 图片外链。
+       字体走系统栈，图表手写 SVG，位图必须 base64 内嵌。
+  ════════════════════════════════════════════════════════════════════════════
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="以2026年12月公开信息核对嵌入模型全貌：从对比学习与MRL原理、多模态统一，到文本与多模态模型全景、榜单实测、社区采用、许可成本与八类踩坑，主张「没有最好的模型，只有受约束下最合适的组合」，并给出五步选型与落地路径。">
+<meta name="keywords" content="embedding-models, model-selection, rag, multimodal-embedding, mteb, matryoshka-representation">
+<meta name="author" content="军舰">
+<meta name="date" content="2026-12-07">
+<title>嵌入模型全面研究报告：从原理到选型</title>
+<style>
+/* ═══════════════ 1. 设计令牌（唯一取色来源） ═══════════════ */
+:root{
+  /* 纸面与文字三级灰阶 —— 全部 ≥3.0 对比度（纸白底 #FBFAF7） */
+  --paper:#FBFAF7;      /* 页面底色 */
+  --card:#FFFFFF;       /* 卡片底色 */
+  --ink:#16181D;        /* ≈9.9  正文 / 标题 */
+  --ink2:#333941;       /* ≈4.2  导语 / 表头 / 图注强调 */
+  --ink3:#4A505A;       /* ≈3.0  图注 / meta / 来源 / 坐标轴标签 */
+  /* 线条 */
+  --line:#E3DFD6;       /* 常规描边 */
+  --line2:#EFEBE2;      /* 表格斑马纹 / 浅分隔 */
+  /* 语义色：原色只用于色块 / 底纹 / 描边 */
+  --amber:#B45309;  --green:#2E7D32;  --blue:#2F6FB0;
+  --teal:#0F766E;   --purple:#6D3FB5; --red:#B3261E;
+  /* 语义色的「文字版」：凡当文字用一律用 -t，确保小字 ≥3.0 */
+  --amber-t:#8F3F06; --green-t:#1B5820; --blue-t:#1F5288;
+  --teal-t:#0A5750;  --purple-t:#5A3099; --red-t:#8E1C16;
+  /* 语义浅底（airiness 靠浅底纹获得，不靠把字冲淡） */
+  --amberbg:#FBF1E4; --greenbg:#EAF4EA; --bluebg:#E9F1F9;
+  --tealbg:#E6F2F1;  --purplebg:#F0EAF9; --redbg:#FBEAE8;
+  /* 语义浅底的配套描边（= 浅底色压暗一档） */
+  --amberline:#EBD9BF; --greenline:#CFE3CF; --blueline:#CBDCEE;
+  --tealline:#C6DFDC;  --purpleline:#DCCEEF; --redline:#F0CFCB;
+  /* 尺度 */
+  --maxw:1060px; --radius:10px; --gap:24px;
+}
+
+/* ═══════════════ 2. 基础排版 ═══════════════ */
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font:16px/1.75 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",
+       "PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  /* 全局兜底：防止长 token 撑破页面（坑 #12） */
+  overflow-wrap:break-word;
+}
+.wrap{max-width:var(--maxw); margin:0 auto; padding:0 24px}
+h1,h2,h3,h4{line-height:1.35; margin:0 0 .5em; font-weight:650; letter-spacing:-.01em}
+h1{font-size:34px}
+h2{font-size:25px}
+h3{font-size:19px}
+h4{font-size:16px}
+p{margin:0 0 1em}
+a{color:var(--blue-t); text-decoration:none; border-bottom:1px solid var(--line)}
+a:hover{border-bottom-color:var(--blue-t)}
+strong{font-weight:650}
+ul,ol{margin:0 0 1em; padding-left:1.4em}
+li{margin:.3em 0}
+hr{border:0; border-top:1px solid var(--line); margin:32px 0}
+
+/* 行内代码 / 代码块：绝不加 white-space:nowrap（坑 #12） */
+code{
+  font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--line2); padding:1px 5px; border-radius:4px;
+  overflow-wrap:anywhere;
+}
+pre{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:14px 16px; overflow-x:auto; margin:0 0 1em;
+}
+pre code{background:none; padding:0; font-size:13.5px; line-height:1.65}
+
+/* ═══════════════ 3. 页首（hero） ═══════════════ */
+header.hero{padding:64px 0 36px; border-bottom:1px solid var(--line)}
+.kicker{
+  font-size:12.5px; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--amber-t); font-weight:650; margin:0 0 14px;
+}
+header.hero h1{margin:0 0 16px; max-width:22em}
+.lead{font-size:18px; color:var(--ink2); margin:0 0 20px; max-width:44em}
+.meta{font-size:13px; color:var(--ink3); display:flex; flex-wrap:wrap; gap:6px 18px}
+.meta span::before{content:"·"; margin-right:18px; color:var(--line)}
+.meta span:first-child::before{content:none; margin:0}
+
+/* ═══════════════ 4. 粘性目录 ═══════════════ */
+nav{
+  position:sticky; top:0; z-index:20;
+  background:rgba(251,250,247,.92); backdrop-filter:saturate(1.4) blur(8px);
+  border-bottom:1px solid var(--line);
+}
+nav .wrap{display:flex; gap:4px; overflow-x:auto; padding-top:8px; padding-bottom:8px}
+nav a{
+  flex:0 0 auto; font-size:13.5px; color:var(--ink2);
+  padding:5px 10px; border-radius:6px; border:0; white-space:nowrap;
+}
+nav a:hover{background:var(--line2); color:var(--ink)}
+/* 锚点跳转留白：否则标题被粘性导航压住（坑 #15） */
+section{scroll-margin-top:24px}
+
+/* ═══════════════ 5. 章节 ═══════════════ */
+main{padding:8px 0 72px}
+section{padding:60px 0 0}
+section>h2{display:flex; align-items:baseline; gap:12px; margin-bottom:20px}
+section>h2 .num{
+  font-size:13px; font-weight:700; letter-spacing:.06em;
+  color:var(--amber-t); flex:0 0 auto;
+}
+.sub{font-size:14.5px; color:var(--ink3); margin:-10px 0 22px}
+
+/* ═══════════════ 6. 卡片与栅格（子项必须 min-width:0，坑 #10） ═══════════════ */
+.card{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:20px 22px; margin:0 0 var(--gap); min-width:0;
+}
+.card>h3,.card>h4{margin-top:0}
+.card>:last-child{margin-bottom:0}
+.grid2,.grid3{display:grid; gap:var(--gap); margin:0 0 var(--gap)}
+.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid2>*,.grid3>*,.axis>div{min-width:0}
+@media(max-width:860px){ .grid2,.grid3{grid-template-columns:minmax(0,1fr)} }
+
+/* 语义底纹卡片：底色用 *bg，描边用 *line，标题文字用 *-t */
+.card.amber{background:var(--amberbg); border-color:var(--amberline)}
+.card.green{background:var(--greenbg); border-color:var(--greenline)}
+.card.blue{background:var(--bluebg);  border-color:var(--blueline)}
+.card.teal{background:var(--tealbg);  border-color:var(--tealline)}
+.card.purple{background:var(--purplebg); border-color:var(--purpleline)}
+.card.red{background:var(--redbg);   border-color:var(--redline)}
+.card.amber h3,.card.amber h4{color:var(--amber-t)}
+.card.green h3,.card.green h4{color:var(--green-t)}
+.card.blue h3,.card.blue h4{color:var(--blue-t)}
+.card.teal h3,.card.teal h4{color:var(--teal-t)}
+.card.purple h3,.card.purple h4{color:var(--purple-t)}
+.card.red h3,.card.red h4{color:var(--red-t)}
+
+/* 结论框（每章末尾的判断） */
+.verdict{
+  border-left:3px solid var(--amber); background:var(--amberbg);
+  border-radius:0 var(--radius) var(--radius) 0;
+  padding:16px 20px; margin:20px 0 0;
+}
+.verdict h4{color:var(--amber-t); margin:0 0 6px; font-size:15px}
+.verdict p:last-child{margin-bottom:0}
+
+/* 提示框（中性） */
+.callout{
+  border:1px dashed var(--line); border-radius:var(--radius);
+  padding:14px 18px; margin:0 0 var(--gap); color:var(--ink2); font-size:15px;
+}
+.callout>:last-child{margin-bottom:0}
+
+/* ═══════════════ 7. 数据元件 ═══════════════ */
+.stat{display:flex; flex-direction:column; gap:2px; min-width:0}
+.stat .v{font-size:30px; font-weight:700; line-height:1.15; color:var(--ink)}
+.stat .u{font-size:12.5px; color:var(--ink3)}
+.tag,.pill{
+  display:inline-block; font-size:11.5px; font-weight:600; line-height:1;
+  padding:4px 8px; border-radius:999px; margin:0 4px 4px 0;
+  background:var(--line2); color:var(--ink2);
+}
+.tag.amber{background:var(--amberbg); color:var(--amber-t)}
+.tag.green{background:var(--greenbg); color:var(--green-t)}
+.tag.blue{background:var(--bluebg);  color:var(--blue-t)}
+.tag.teal{background:var(--tealbg);  color:var(--teal-t)}
+.tag.purple{background:var(--purplebg); color:var(--purple-t)}
+.tag.red{background:var(--redbg);   color:var(--red-t)}
+
+/* 键值表（紧凑事实列表） */
+.kv{display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:0 0 1em; font-size:15px}
+.kv dt{color:var(--ink3); white-space:nowrap}
+.kv dd{margin:0; min-width:0}
+
+/* 步骤条（上手路径 / 落地顺序） */
+.steps{list-style:none; padding:0; margin:0 0 var(--gap); counter-reset:st}
+.steps>li{
+  position:relative; padding:0 0 18px 38px; margin:0;
+  border-left:1px solid var(--line); counter-increment:st;
+}
+.steps>li:last-child{border-left-color:transparent; padding-bottom:0}
+.steps>li::before{
+  content:counter(st); position:absolute; left:-13px; top:0;
+  width:26px; height:26px; border-radius:50%;
+  background:var(--card); border:1px solid var(--line);
+  color:var(--amber-t); font-size:12.5px; font-weight:700;
+  display:flex; align-items:center; justify-content:center;
+}
+.steps>li>b{display:block; margin-bottom:2px}
+
+/* ═══════════════ 8. 表格 ═══════════════ */
+.tw{overflow-x:auto; margin:0 0 var(--gap)}   /* 表内横向滚动是设计内的 */
+table{width:100%; border-collapse:collapse; font-size:14.5px; background:var(--card)}
+caption{caption-side:top; text-align:left; font-size:13px; color:var(--ink3); padding-bottom:8px}
+th,td{padding:9px 12px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top}
+thead th{
+  font-size:12.5px; letter-spacing:.04em; color:var(--ink2);
+  border-bottom:1.5px solid var(--ink3); white-space:nowrap;
+}
+tbody tr:nth-child(even){background:var(--line2)}
+td.num,th.num{text-align:right; font-variant-numeric:tabular-nums}
+/* 窄屏：表格转块级横向滚动，绝不允许撑破页面（坑 #10 / [C]） */
+@media(max-width:760px){ table{display:block; overflow-x:auto} }
+
+/* ═══════════════ 9. 图表（手写 SVG） ═══════════════ */
+figure{margin:0 0 32px; min-width:0}
+.fig-box{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:16px; overflow-x:auto; min-width:0;
+}
+.fig-box svg{display:block; width:100%; height:auto; min-width:600px}
+figcaption{font-size:13px; color:var(--ink3); margin-top:10px; line-height:1.6}
+figcaption b{color:var(--ink2); font-weight:650}
+/* 位图（仅在无法用 SVG 表达时使用，必须 base64 内嵌） */
+figure img{display:block; max-width:100%; height:auto; border-radius:6px; margin:0 auto}
+
+/* ═══════════════ 10. 来源与页脚 ═══════════════ */
+.src{font-size:13px; color:var(--ink3); margin:6px 0 0}
+.src a{color:var(--ink3); border-bottom-color:var(--line)}
+ol.refs{font-size:13.5px; color:var(--ink2); padding-left:1.6em}
+ol.refs li{margin:.45em 0}
+ol.refs .t{color:var(--ink3)}
+footer{
+  border-top:1px solid var(--line); padding:28px 0 56px;
+  font-size:13px; color:var(--ink3);
+}
+footer .wrap{display:flex; flex-wrap:wrap; gap:8px 24px; justify-content:space-between}
+footer .copy{white-space:nowrap}   /* 版权行不折行，避免「© 2026」与主体被拆开 */
+
+/* ═══════════════ 11. 打印 ═══════════════ */
+@media print{
+  nav{display:none}
+  section{padding-top:28px; break-inside:avoid}
+  figure,.card,.verdict{break-inside:avoid}
+  body{background:#fff}
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="kicker">AI 技术研究</p>
+    <h1>嵌入模型全面研究报告：从原理到选型</h1>
+    <p class="lead">嵌入模型决定检索质量的上限，但榜单第一不等于社区默认。本报告以 2026 年 12 月公开信息为准，覆盖训练原理、多模态统一、主流模型全景、实测证据与落地路径，给出受约束的选型方法。</p>
+    <div class="meta">
+      <span>2026-12-07</span>
+      <span>军舰</span>
+      <span>一份可核对的嵌入模型工程选型指南</span>
+      <span>单文件 HTML · 零外部依赖</span>
+    </div>
+  </div>
+</header>
+
+<nav>
+  <div class="wrap">
+    <!-- 目录项由 build_doc.py 从各章节的 data-nav 自动生成；手写时按需增删 -->
+    <!--NAV_START-->
+    <a href="#s01">01 摘要</a>
+    <a href="#s02">02 问题界定</a>
+    <a href="#s03">03 技术原理</a>
+    <a href="#s04">04 多模态统一</a>
+    <a href="#s05">05 文本模型全景</a>
+    <a href="#s06">06 多模态阵营</a>
+    <a href="#s07">07 榜单实测</a>
+    <a href="#s08">08 社区采用</a>
+    <a href="#s09">09 许可成本</a>
+    <a href="#s10">10 失效边界</a>
+    <a href="#s11">11 落地路径</a>
+    <a href="#s12">12 结论与来源</a>
+    <!--NAV_END-->
+  </div>
+</nav>
+
+<main>
+<div class="wrap">
+
+<section id="s01" data-nav="摘要">
+  <h2><span class="num">01</span>摘要</h2>
+  <p class="sub">只读一页也能带走的八条判断。</p>
+
+  <div class="grid3">
+    <div class="card"><div class="stat"><span class="v">1024</span><span class="u">维是中文 RAG 的成本甜点</span></div></div>
+    <div class="card"><div class="stat"><span class="v">3760 万</span><span class="u">BGE-M3 累计下载量</span></div></div>
+    <div class="card"><div class="stat"><span class="v">80.6</span><span class="u">MMEB-v2 当前最高分</span></div></div>
+  </div>
+
+  <ol class="steps">
+    <li><b>嵌入模型决定了检索质量的上限。</b>生成模型再强，召回错了片段也无从补救；换嵌入模型的收益通常大于换更大的生成模型。</li>
+    <li><b>"最优"必须绑定榜单与模态。</b>MTEB、C-MTEB、MMEB-v2/v3、ViDoRe 测的是不同东西，跨榜分数不可横比，厂商自测与第三方榜单也不可对齐。</li>
+    <li><b>榜单第一不等于社区默认。</b>截至 2026-12，质量榜首是 Qwen3-Embedding-8B 与 WeMM-Embedding-9B，但社区下载量第一仍是 2024 年的 BGE-M3。</li>
+    <li><b>多模态刚跨过"可用门槛"。</b>图文检索已可生产，音频/视频尚未成为默认选择；PDF 不是模态而是容器，本质是页面渲染成图后对齐到文本向量空间。</li>
+    <li><b>降维、混合检索、重排是同一条成本曲线。</b>MRL 让维度成为运行时旋钮；稀疏向量补关键词召回；cross-encoder 重排常比换更大模型更划算。</li>
+    <li><b>许可比参数更危险。</b>Jina v5 是 CC BY-NC 4.0、NVIDIA Nemotron 仅研究、KaLM 为社区许可——"开源权重"不等于可商用。</li>
+    <li><b>换模型等于全量重建索引。</b>维度相同也不兼容；选型时把版本锁死，用自有 query–doc 对验证，而不是照抄榜单。</li>
+    <li><b>中文场景必须自测。</b>榜单差 1 分，在垂直领域可能差 10 分；法律、医疗、代码等场景的通用分数会系统性失真。</li>
+  </ol>
+
+  <div class="verdict">
+    <h4>全文总判断</h4>
+    <p>没有"最好的嵌入模型"，只有"在特定模态、特定语言、特定成本约束下最合适的组合"。工程上最稳的默认解是：中文纯文本用 Qwen3-Embedding 或 text-embedding-v4 起步，需要混合检索用 BGE-M3，多模态用 Qwen3-VL-Embedding 或 Gemini Embedding 2，并始终保留重排与自有数据评测这两个环节。</p>
+  </div>
+</section>
+
+<section id="s02" data-nav="问题界定">
+  <h2><span class="num">02</span>问题界定</h2>
+  <p class="sub">先分清几个被混用的概念，再谈选型。</p>
+
+  <p>嵌入模型把文本、图像、音频等输入映射为定长向量，使"语义相近"变成可计算的余弦相似度。它解决的不是"生成答案"，而是"在海量候选里把正确片段找出来"——这是 RAG 的天花板。</p>
+
+  <div class="tw"><table>
+    <caption>表 1 · 四组容易混淆的概念分野</caption>
+    <thead><tr><th>维度</th><th>两端</th><th>判别式</th><th>选错后果</th></tr></thead>
+    <tbody>
+      <tr><td>检索对称性</td><td>对称（相似句）／非对称（短 query → 长文档）</td><td>查询与文档是否同一形态；非对称需区分 query/passage 前缀</td><td>聚类任务误加查询指令，或检索任务缺前缀，掉点 1–5%</td></tr>
+      <tr><td>表示形态</td><td>单向量稠密／稀疏词权／多向量／二值</td><td>要语义泛化还是要术语精确命中</td><td>纯稠密对编号、型号、专有名词召回弱</td></tr>
+      <tr><td>模态范围</td><td>纯文本／图文／全模态（含音视频）</td><td>信息是否只存在于文字里</td><td>图表、语音里的信息被 OCR/ASR 丢掉</td></tr>
+      <tr><td>部署形态</td><td>闭源 API／开源权重自托管／端侧</td><td>数据能否出网、显存与延迟预算</td><td>许可踩坑或成本失控</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="grid2">
+    <div class="card blue"><h3>它做什么</h3><p>把非结构化内容编码成向量，支撑检索、聚类、分类、去重、跨模态匹配。一次编码，多次复用。</p></div>
+    <div class="card amber"><h3>它不做什么</h3><p>不生成答案、不保证事实正确、不做关键词精确匹配（除非有稀疏通道）。重排与生成是独立环节。</p></div>
+  </div>
+
+  <p class="src">判断依据：Sentence Transformers 与各家模型卡的 query/passage 约定；BGE-M3 三种检索模式的官方说明。</p>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>选型前先回答三个问题：查询和文档是否同形态、信息是否只在文字里、数据能否出网。这三个问题的答案基本决定了候选池，剩下的才是分数比较。</p>
+  </div>
+</section>
+
+<section id="s03" data-nav="技术原理">
+  <h2><span class="num">03</span>技术原理</h2>
+  <p class="sub">从对比学习到 MRL，理解参数表背后的机制。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 320" role="img" aria-label="嵌入模型的训练通路与推理通路结构图">
+        <defs>
+          <marker id="arrow3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#4A505A"/>
+          </marker>
+        </defs>
+        <text x="40" y="34" text-anchor="start" font-size="15" font-weight="600" fill="#16181D">训练通路</text>
+        <rect x="40" y="52" width="180" height="66" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="130" y="78" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">对比预训练</text>
+        <text x="130" y="100" text-anchor="middle" font-size="11" fill="#4A505A">InfoNCE 拉近正对</text>
+        <rect x="260" y="52" width="180" height="66" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="350" y="78" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">多任务微调</text>
+        <text x="350" y="100" text-anchor="middle" font-size="11" fill="#4A505A">检索/分类/聚类</text>
+        <rect x="480" y="52" width="180" height="66" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="570" y="78" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">指令微调</text>
+        <text x="570" y="100" text-anchor="middle" font-size="11" fill="#4A505A">任务前缀感知</text>
+        <rect x="700" y="52" width="180" height="66" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="790" y="78" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">MRL 训练</text>
+        <text x="790" y="100" text-anchor="middle" font-size="11" fill="#4A505A">多截断维度联合损失</text>
+        <line x1="222" y1="85" x2="256" y2="85" stroke="#4A505A" marker-end="url(#arrow3)"/>
+        <line x1="442" y1="85" x2="476" y2="85" stroke="#4A505A" marker-end="url(#arrow3)"/>
+        <line x1="662" y1="85" x2="696" y2="85" stroke="#4A505A" marker-end="url(#arrow3)"/>
+        <text x="40" y="184" text-anchor="start" font-size="15" font-weight="600" fill="#16181D">推理通路</text>
+        <rect x="40" y="200" width="150" height="66" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="115" y="226" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">输入</text>
+        <text x="115" y="248" text-anchor="middle" font-size="11" fill="#4A505A">Query / Doc</text>
+        <rect x="226" y="200" width="150" height="66" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="301" y="226" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">双塔编码</text>
+        <text x="301" y="248" text-anchor="middle" font-size="11" fill="#4A505A">独立编码可并行</text>
+        <rect x="412" y="200" width="150" height="66" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="487" y="226" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">向量截断</text>
+        <text x="487" y="248" text-anchor="middle" font-size="11" fill="#4A505A">MRL 后重新归一化</text>
+        <rect x="598" y="200" width="150" height="66" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="673" y="226" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">混合召回</text>
+        <text x="673" y="248" text-anchor="middle" font-size="11" fill="#4A505A">稠密 + 稀疏 RRF</text>
+        <rect x="784" y="200" width="150" height="66" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="859" y="226" text-anchor="middle" font-size="13" font-weight="600" fill="#8F3F06">重排</text>
+        <text x="859" y="248" text-anchor="middle" font-size="11" fill="#4A505A">cross-encoder</text>
+        <line x1="192" y1="233" x2="222" y2="233" stroke="#4A505A" marker-end="url(#arrow3)"/>
+        <line x1="378" y1="233" x2="408" y2="233" stroke="#4A505A" marker-end="url(#arrow3)"/>
+        <line x1="564" y1="233" x2="594" y2="233" stroke="#4A505A" marker-end="url(#arrow3)"/>
+        <line x1="750" y1="233" x2="780" y2="233" stroke="#4A505A" marker-end="url(#arrow3)"/>
+        <path d="M790,120 L790,158 L570,158 L570,196" fill="none" stroke="#B45309" stroke-dasharray="4 4" marker-end="url(#arrow3)"/>
+        <text x="806" y="153" text-anchor="start" font-size="11" fill="#8F3F06">训练产物注入</text>
+        <text x="40" y="298" text-anchor="start" font-size="11" fill="#4A505A">训练侧决定上限：对比学习定空间、指令定任务、MRL 定可压缩性；推理侧决定成本。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 1 · 训练通路与推理通路。</b>上半部分是模型能力形成过程，下半部分是线上检索链路。来源：<span class="src">作者综合 Qwen3-Embedding、BGE-M3、EmbeddingGemma 模型卡绘制，2026</span></figcaption>
+  </figure>
+
+  <div class="grid2">
+    <div class="card blue"><h3>对比学习：空间的形成</h3><p>InfoNCE 损失把 query 与正样本拉近、与批内负样本推远。同一 batch 内同源内容重复会造成"错误负例"——WeMM 用重复感知掩码屏蔽可疑负例，这是它 2B 反超 8B 的关键之一。</p></div>
+    <div class="card teal"><h3>指令感知：任务的开关</h3><p>同一模型通过输入前缀区分任务与语言。Qwen3 官方称用指令通常带来 1–5% 提升，并建议多语言场景用英文写指令。聚类是对称任务，不应加查询指令。</p></div>
+  </div>
+  <p class="src">对比学习机制来源：<span class="src">微信 WeMM 技术报告，2026 [二手]</span></p>
+
+  <h3>MRL：把维度变成旋钮</h3>
+  <p>Matryoshka Representation Learning（Kusupati 等，2022）在训练时对完整维度和多个截断维度（如 64/128/256/512/1024）分别计算损失并加权求和，迫使最重要的判别信息排在向量前缀。推理时截到前 N 维即可获得近似质量，无需重训。</p>
+
+  <div class="callout">
+    <p><b>工程铁律：</b>先切片、后归一化。对已归一化的 1024 维向量直接截取前 256 维，模长会失真；必须对切片后的向量独立重新做 L2 归一化，内积才等价于余弦相似度。截断仅在经过 MRL 训练的模型上保留质量——普通模型截断会随机掉 15–30%。</p>
+  </div>
+
+  <p class="src">来源：<span class="src">Kusupati et al., Matryoshka Representation Learning, 2022 [一手]</span>；<span class="src">Sentence Transformers MatryoshkaLoss 文档 [一手]</span>；<span class="src">作者实测口径整理 [建模]</span></p>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>同一份权重的质量上限由训练范式决定，而线上成本由 MRL 与量化决定。把"维度"当运行时参数而非架构参数，是近两年嵌入工程最重要的变化。</p>
+  </div>
+</section>
+
+<section id="s04" data-nav="多模态统一">
+  <h2><span class="num">04</span>多模态统一</h2>
+  <p class="sub">跨模态向量如何进同一空间，PDF 到底算什么模态。</p>
+
+  <p>多模态嵌入的目标是把文字、图像、音频、视频映射到同一个向量空间，使"文本查图片""视频查文档"可以直接算余弦相似度。实现上有两条路线：</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 340" role="img" aria-label="跨模态对齐的两种技术路线">
+        <defs>
+          <marker id="arrow4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#4A505A"/>
+          </marker>
+        </defs>
+        <text x="40" y="32" text-anchor="start" font-size="15" font-weight="600" fill="#16181D">路线 A · 双塔对齐（Jina v5-omni / ColPali 系）</text>
+        <rect x="40" y="48" width="150" height="58" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="115" y="72" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">PDF 页 / 图片</text>
+        <text x="115" y="92" text-anchor="middle" font-size="11" fill="#4A505A">渲染成图像</text>
+        <rect x="250" y="48" width="170" height="58" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="335" y="72" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">视觉编码器</text>
+        <text x="335" y="92" text-anchor="middle" font-size="11" fill="#4A505A">SigLIP2 / Whisper</text>
+        <rect x="480" y="48" width="170" height="58" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="565" y="72" text-anchor="middle" font-size="13" font-weight="600" fill="#8F3F06">跨模态投影层</text>
+        <text x="565" y="92" text-anchor="middle" font-size="11" fill="#4A505A">对比学习对齐</text>
+        <rect x="710" y="48" width="190" height="58" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="805" y="72" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">文本向量空间</text>
+        <text x="805" y="92" text-anchor="middle" font-size="11" fill="#4A505A">与文本塔共享</text>
+        <line x1="192" y1="77" x2="246" y2="77" stroke="#4A505A" marker-end="url(#arrow4)"/>
+        <line x1="422" y1="77" x2="476" y2="77" stroke="#4A505A" marker-end="url(#arrow4)"/>
+        <line x1="652" y1="77" x2="706" y2="77" stroke="#4A505A" marker-end="url(#arrow4)"/>
+        <text x="40" y="182" text-anchor="start" font-size="15" font-weight="600" fill="#16181D">路线 B · 原生早期融合（Gemini Embedding 2）</text>
+        <rect x="40" y="198" width="270" height="82" rx="6" fill="#F0EAF9" stroke="#6D3FB5"/>
+        <text x="175" y="224" text-anchor="middle" font-size="13" font-weight="600" fill="#5A3099">多模态交错输入</text>
+        <text x="175" y="246" text-anchor="middle" font-size="11" fill="#4A505A">文本 + 图 + 视频 + 音频 + PDF</text>
+        <text x="175" y="264" text-anchor="middle" font-size="11" fill="#4A505A">内置 OCR 与版面分析</text>
+        <rect x="380" y="198" width="240" height="82" rx="6" fill="#F0EAF9" stroke="#6D3FB5"/>
+        <text x="500" y="224" text-anchor="middle" font-size="13" font-weight="600" fill="#5A3099">多模态 Transformer</text>
+        <text x="500" y="246" text-anchor="middle" font-size="11" fill="#4A505A">交叉注意力一次前向</text>
+        <text x="500" y="264" text-anchor="middle" font-size="11" fill="#4A505A">不分塔</text>
+        <rect x="690" y="198" width="210" height="82" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="795" y="224" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">统一向量</text>
+        <text x="795" y="246" text-anchor="middle" font-size="11" fill="#4A505A">省去对齐损耗</text>
+        <text x="795" y="264" text-anchor="middle" font-size="11" fill="#4A505A">代价：仅 API</text>
+        <line x1="312" y1="239" x2="376" y2="239" stroke="#4A505A" marker-end="url(#arrow4)"/>
+        <line x1="622" y1="239" x2="686" y2="239" stroke="#4A505A" marker-end="url(#arrow4)"/>
+        <text x="40" y="316" text-anchor="start" font-size="11" fill="#4A505A">PDF 是容器不是模态：页渲染成图 → 视觉通路 → 投影到文本空间，图表柱高与版式得以保留。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 2 · 跨模态对齐的两条路线。</b>路线 A 冻结文本塔只训投影层，可零重建升级；路线 B 用早期融合换取更少信息损耗。来源：<span class="src">作者综合 Jina v5-omni 模型页与 Gemini Embedding 2 文档绘制，2026</span></figcaption>
+  </figure>
+
+  <div class="grid3">
+    <div class="card"><h3>Jina 的取巧设计</h3><p>冻结 Qwen3-0.6B 文本底座与四个任务 LoRA，只训跨模态投影层（约 0.35% 权重）。文本输出与 v5-text-small 逐字节一致，已有索引不用重建。<span class="src">[一手] Jina 模型页，2026</span></p></div>
+    <div class="card"><h3>PDF 的两条路</h3><p>传统 OCR + 版面解析只拿字符，丢掉柱高、趋势线、表格行列关系；原生 PDF 向量把页面当图编码，能同时命中正文段落与饼图比例。</p></div>
+    <div class="card"><h3>工程约束</h3><p>多页要聚合成一个向量，受 token 预算限制。Gemini 2 单次 ≤6 页；Jina 视频只采 32 帧。社区做法是按 6 页切块、1 页重叠。</p></div>
+  </div>
+
+  <div class="callout">
+    <p><b>生产上仍要保留文本通路：</b>原生 PDF 向量做不了关键词精确匹配。稳妥做法是同时跑 OCR 文本供 BM25 和生成阶段引用——原生向量负责语义召回，文本负责精确命中与答案生成。</p>
+  </div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>多模态嵌入已解决"能不能编码"，未解决"是否值得替换整条管线"。除图像承载的信息无法被文字替代外，文本嵌入 + OCR/ASR 转写仍更划算。</p>
+  </div>
+</section>
+
+<section id="s05" data-nav="文本模型全景">
+  <h2><span class="num">05</span>文本模型全景</h2>
+  <p class="sub">开源与商用主流文本嵌入模型中英文与维度全对比。</p>
+
+  <div class="tw"><table>
+    <caption>表 2 · 主流文本嵌入模型（截至 2026-12）</caption>
+    <thead><tr><th>模型</th><th>开发方</th><th class="num">维度</th><th class="num">上下文</th><th>语言</th><th>许可</th><th>定位</th></tr></thead>
+    <tbody>
+      <tr><td>Qwen3-Embedding 0.6/4/8B</td><td>阿里 Qwen</td><td class="num">1024/2560/4096</td><td class="num">32K</td><td>100+ 含代码</td><td>Apache 2.0</td><td>质量与生态最完整，配套 Reranker</td></tr>
+      <tr><td>Harrier-OSS-v1 270M/0.6B/27B</td><td>Microsoft</td><td class="num">640/1024/5376</td><td class="num">32K</td><td>多语言</td><td>MIT</td><td>小模型经蒸馏，27B 显存重</td></tr>
+      <tr><td>BGE-M3</td><td>智源 BAAI</td><td class="num">1024</td><td class="num">8K</td><td>100+</td><td>MIT</td><td>稠密+稀疏+多向量，混合检索基线</td></tr>
+      <tr><td>Jina v5-text small/nano</td><td>Jina AI</td><td class="num">1024/768</td><td class="num">32K/8K</td><td>119/15+</td><td>CC BY-NC 4.0</td><td>四个任务 LoRA，<b>非商用</b></td></tr>
+      <tr><td>KaLM-Embedding-Gemma3-12B</td><td>腾讯</td><td class="num">3840</td><td class="num">32K</td><td>中文强</td><td>社区许可</td><td>MMTEB 曾第一，商用需核对</td></tr>
+      <tr><td>llama-embed-nemotron-8b</td><td>NVIDIA</td><td class="num">4096</td><td class="num">32K</td><td>多语言</td><td>仅研究</td><td>训练数据公开，<b>禁止商用</b></td></tr>
+      <tr><td>multilingual-e5-large(-instruct)</td><td>Microsoft</td><td class="num">1024</td><td class="num">512</td><td>94–100</td><td>MIT</td><td>经典基线，需 query/passage 前缀</td></tr>
+      <tr><td>EmbeddingGemma-300M</td><td>Google</td><td class="num">768</td><td class="num">2K</td><td>100+</td><td>Gemma 条款</td><td>端侧 <200MB RAM，可商用</td></tr>
+      <tr><td>nomic-embed-text-v1.5</td><td>Nomic AI</td><td class="num">768</td><td class="num">8K</td><td>英文为主</td><td>Apache 2.0</td><td>训练流程公开，可复现</td></tr>
+      <tr><td>all-MiniLM-L6-v2</td><td>sentence-transformers</td><td class="num">384</td><td class="num">256</td><td>英文</td><td>Apache 2.0</td><td>极小基线，适合原型</td></tr>
+      <tr><td>text-embedding-3 large/small</td><td>OpenAI</td><td class="num">3072/1536</td><td class="num">8191</td><td>多语言</td><td>闭源 API</td><td>接入最简单，MRL 可截</td></tr>
+      <tr><td>text-embedding-v4</td><td>阿里云百炼</td><td class="num">64–2048</td><td class="num">8192</td><td>中文优化</td><td>闭源 API</td><td>百炼官方纯文本推荐</td></tr>
+      <tr><td>doubao-embedding(-vision)</td><td>字节火山</td><td class="num">2048</td><td class="num">8K–128K</td><td>中英双语</td><td>闭源 API</td><td>C-MTEB 官方称 SOTA</td></tr>
+      <tr><td>Embed 5 Pro/Fast</td><td>Cohere</td><td class="num">256–2048</td><td class="num">128K</td><td>100+</td><td>闭源 API</td><td>长文档，支持私有化部署</td></tr>
+      <tr><td>voyage-4 large/4/lite</td><td>Voyage AI</td><td class="num">256–2048</td><td class="num">32K</td><td>多语言</td><td>闭源 API</td><td>MoE 架构，全系共享向量空间</td></tr>
+    </tbody>
+  </table></div>
+  <p class="src">来源：<span class="src">各厂商官方模型卡与文档，2026 [一手]</span>；维度为默认输出，MRL 模型可截断。</p>
+
+  <h3>三个必须记住的口径</h3>
+  <div class="grid3">
+    <div class="card amber"><h3>分数不可横比</h3><p>MTEB v1/v2、英文榜、多语言榜（MMTEB）是不同测试；厂商自测与第三方榜单也不对齐。</p></div>
+    <div class="card blue"><h3>维度不是能力</h3><p>3072 维不代表强于 1024 维。维度是容量设计，效果只看自有数据上的检索评测。</p></div>
+    <div class="card red"><h3>许可先于性能</h3><p>非商用许可的模型再强也不能进产品线，除非走商业授权。</p></div>
+  </div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>开源侧 Apache 2.0 / MIT 阵营里，Qwen3-Embedding 是质量首选、BGE-M3 是混合检索首选、EmbeddingGemma 是端侧首选；商用侧按数据合规与生态绑定选百炼 v4、豆包或 OpenAI。</p>
+  </div>
+</section>
+
+<section id="s06" data-nav="多模态阵营">
+  <h2><span class="num">06</span>多模态阵营</h2>
+  <p class="sub">全模态模型的能力边界与真实成本。</p>
+
+  <div class="tw"><table>
+    <caption>表 3 · 主流多模态嵌入模型</caption>
+    <thead><tr><th>模型</th><th>开发方</th><th>覆盖模态</th><th class="num">维度</th><th>许可</th><th>关键事实</th></tr></thead>
+    <tbody>
+      <tr><td>WeMM-Embedding 2/4/9B</td><td>腾讯微信</td><td>文/图/视/视觉文档/交错</td><td class="num">2048/4096</td><td>Apache 2.0</td><td>MMEB-v2 80.6 第一；<b>不支持音频</b>；日调用十亿级</td></tr>
+      <tr><td>Qwen3-VL-Embedding 2B/8B</td><td>阿里 Qwen</td><td>文/图/截图/视/视觉文档</td><td class="num">2048/4096</td><td>Apache 2.0</td><td>30+ 语言；32K；MRL+量化+指令；配 Reranker</td></tr>
+      <tr><td>Gemini Embedding 2</td><td>Google</td><td>文/图/视/音/PDF</td><td class="num">128–3072</td><td>闭源 API</td><td>首个原生全模态统一空间；单次 6 图/120s 视频/180s 音频</td></tr>
+      <tr><td>Jina v5-omni small/nano</td><td>Jina AI</td><td>文/图/音/视/PDF</td><td class="num">1024/768</td><td>CC BY-NC 4.0</td><td>文本塔与 v5-text 逐字节一致，升级零重建</td></tr>
+      <tr><td>Embed 5 Pro/Fast</td><td>Cohere</td><td>文/图/图文融合</td><td class="num">256–2048</td><td>闭源 API</td><td>128K，100+ 语言，<b>不含音视频</b></td></tr>
+      <tr><td>voyage-multimodal-3.5</td><td>Voyage AI</td><td>文/图/视</td><td class="num">—</td><td>闭源 API</td><td>视频检索明显落后 Gemini 2</td></tr>
+      <tr><td>Seed-1.6-Embedding</td><td>字节 Seed</td><td>文/图/视</td><td class="num">2048/1024</td><td>闭源 API</td><td>明确中英双语；128K；C-MTEB 官方称 SOTA</td></tr>
+      <tr><td>BGE-VL</td><td>智源 BAAI</td><td>文/图（组合检索）</td><td class="num">—</td><td>MIT</td><td>2024 年方案，MegaPairs 合成数据，现已非综合第一</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>按模态分层的成熟度</h3>
+  <div class="grid2">
+    <div class="card green"><h3>已可生产：图文</h3><p>文本 ↔ 图像、视觉文档（图表/截图/UI）检索在 MMEB-v2 上有稳定评测，法律、电商视觉搜索已有规模化案例。自托管首选 Qwen3-VL-Embedding 8B（2B 够用，4-bit 约 6GB）。</p></div>
+    <div class="card amber"><h3>可用但受限：音视频</h3><p>音频需 Whisper 类编码器，视频多采 32 帧，长视频时序信息大量丢失。Gemini 2 视频检索基准 68.8 对 Voyage 55.2，但单次仅 120 秒。这一层仍是早期采用者阶段。</p></div>
+  </div>
+
+  <div class="callout">
+    <p><b>评测体系的滞后：</b>MTEB 不覆盖多模态 RAG 真实需求，MMEB 跳过难负例测试——模型可能"没学会分辨也能拿高分"。榜单领先不等于业务可用，必须用自有图文对的 Recall@K 复核。</p>
+  </div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>需要音视频统一检索就走 Gemini Embedding 2 省掉预处理管线；已有 Jina 文本索引可换 v5-omni 零重建（注意非商用）；大多数知识库用文本嵌入 + OCR/ASR 转写仍更划算。</p>
+  </div>
+</section>
+
+<section id="s07" data-nav="榜单实测">
+  <h2><span class="num">07</span>榜单实测</h2>
+  <p class="sub">证据、反证据与它们的可信度分级。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 320" role="img" aria-label="MMEB-v2 综合得分横向条形图">
+        <text x="188" y="75" text-anchor="end" font-size="13" fill="#16181D">WeMM-Embedding 9B</text>
+        <rect x="200" y="60" width="649" height="20" rx="3" fill="#B45309"/>
+        <text x="857" y="75" text-anchor="start" font-size="12" fill="#4A505A">80.6</text>
+        <text x="188" y="113" text-anchor="end" font-size="13" fill="#16181D">WeMM-Embedding 4B</text>
+        <rect x="200" y="98" width="637" height="20" rx="3" fill="#2F6FB0"/>
+        <text x="845" y="113" text-anchor="start" font-size="12" fill="#4A505A">79.2</text>
+        <text x="188" y="151" text-anchor="end" font-size="13" fill="#16181D">WeMM-Embedding 2B</text>
+        <rect x="200" y="136" width="627" height="20" rx="3" fill="#0F766E"/>
+        <text x="835" y="151" text-anchor="start" font-size="12" fill="#4A505A">77.9</text>
+        <text x="188" y="189" text-anchor="end" font-size="13" fill="#16181D">Qwen3-VL-Embedding 8B</text>
+        <rect x="200" y="174" width="626" height="20" rx="3" fill="#2F6FB0"/>
+        <text x="834" y="189" text-anchor="start" font-size="12" fill="#4A505A">77.8</text>
+        <text x="188" y="227" text-anchor="end" font-size="13" fill="#16181D">Seed-1.6-embedding-1215</text>
+        <rect x="200" y="212" width="619" height="20" rx="3" fill="#6D3FB5"/>
+        <text x="827" y="227" text-anchor="start" font-size="12" fill="#4A505A">76.9</text>
+        <text x="188" y="265" text-anchor="end" font-size="13" fill="#16181D">Qwen3-VL-Embedding 2B</text>
+        <rect x="200" y="250" width="589" height="20" rx="3" fill="#0F766E"/>
+        <text x="797" y="265" text-anchor="start" font-size="12" fill="#4A505A">73.2</text>
+        <text x="200" y="300" text-anchor="start" font-size="11" fill="#4A505A">横轴：MMEB-v2 综合得分（78 个数据集，满分 100）；各模型官方技术报告口径</text>
+      </svg>
+    </div>
+    <figcaption><b>图 3 · MMEB-v2 综合得分。</b>微信用 2B 以 0.1 分优势超过 Qwen3-VL-8B。来源：<span class="src">WeMM 技术报告 arXiv:2608.24053、Qwen3-VL-Embedding 官方博客，2026 [一手]</span></figcaption>
+  </figure>
+
+  <div class="tw"><table>
+    <caption>表 4 · 关键证据与反证据</caption>
+    <thead><tr><th>主张</th><th>支持证据</th><th>反证据 / 边界</th><th>强度</th></tr></thead>
+    <tbody>
+      <tr><td>WeMM 是当前多模态综合第一</td><td>MMEB-v2 9B 80.6，2B 77.9 超 8B 对手</td><td>内部业务数据为官方自述，无第三方复现；不支持音频</td><td>一手榜单</td></tr>
+      <tr><td>Qwen3-Embedding 中文质量最优</td><td>中文检索实测综合 NDCG@10 85.3 居首</td><td>该实测为个人技术站，非权威机构；英文略低于 OpenAI</td><td>二手</td></tr>
+      <tr><td>BGE-M3 是社区默认</td><td>HF 3760 万下载、嵌入类第 1；FastGPT/RAGFlow 内置</td><td>下载量含镜像与 CI 流量；质量榜仅第 4–8 名</td><td>一手数据</td></tr>
+      <tr><td>Harrier / KaLM 榜单领先</td><td>多语言 MTEB v2 74.3 / MMTEB 72.32</td><td>中文社区采用度极低，模型卡未译中文场景</td><td>一手榜单</td></tr>
+      <tr><td>多模态可替代文本 + OCR</td><td>ViDoRe 视觉文档任务分数持续提升</td><td>原生向量做不了关键词精确匹配；视频仅 32 帧</td><td>建模</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="callout">
+    <p><b>榜单口径：</b>MMEB-v2 78 数据集、MMEB-v3 190 任务（新增文本/智能体/音频）、C-MTEB 中文纯文本、MMTEB 多语言纯文本——分数各自独立。WeMM 在 MMEB-v3 的音频项记 0 是因为不支持该模态，不是质量差。</p>
+  </div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>1–2 分落在噪声范围内，不能作为选型依据。榜单的真正价值是给出候选池，最终决策必须用自己的 query–doc 对跑 Recall@5 / MRR。</p>
+  </div>
+</section>
+
+<section id="s08" data-nav="社区采用">
+  <h2><span class="num">08</span>社区采用</h2>
+  <p class="sub">为什么榜单第一和社区默认不是同一个模型。</p>
+
+  <p>质量榜首是 Qwen3-Embedding-8B 与 WeMM-9B，但中文社区实际在跑的是 BGE-M3、Qwen3-Embedding 三档和云 API。这不是矛盾，而是四个独立机制共同作用的结果。</p>
+
+  <div class="grid2">
+    <div class="card blue"><h3>机制一 · 榜单测不到最强项</h3><p>BGE-M3 的核心卖点是稠密 + 稀疏 + 多向量三合一，MTEB/C-MTEB 主要测纯稠密检索，稀疏与多向量能力不计分。它被拿掉一只手参加比赛。</p></div>
+    <div class="card teal"><h3>机制二 · 质量成本曲线</h3><p>BGE-M3 是 568MB / 2.4GB 显存 / 850 docs/s；Qwen3-Embedding-8B 是 16GB / 180 docs/s。差 3.8 分，换 4.7 倍吞吐和 6 倍显存，很多账算不过来。</p></div>
+    <div class="card amber"><h3>机制三 · 锁定效应</h3><p>换嵌入模型等于全量重建索引，维度相同也不兼容。2024 年上线的 BGE-M3 存量系统迁移成本极高，先发优势被持续放大。</p></div>
+    <div class="card purple"><h3>机制四 · 框架路径依赖</h3><p>FastGPT 内置 21 个模型含 bge-m3、通义 v3/v4、豆包、智谱、Jina；Dify/RAGFlow 教程普遍把 BGE-M3 作为本地知识库默认。新模型进入清单需要时间。</p></div>
+  </div>
+
+  <div class="tw"><table>
+    <caption>表 5 · 中文社区主流采用形态</caption>
+    <thead><tr><th>场景</th><th>主流选择</th><th>证据</th><th>备注</th></tr></thead>
+    <tbody>
+      <tr><td>开源自部署</td><td>BGE-M3、Qwen3-Embedding 0.6B/4B/8B</td><td>HF 3760 万下载；魔搭 0.6B 368 万下载</td><td>下载量含镜像流量，但月增 24.5% 说明新项目仍在选</td></tr>
+      <tr><td>轻量 / CPU</td><td>bge-small/base/large-zh-v1.5、Qwen3-0.6B ONNX int8</td><td>掘金、CSDN 选型指南</td><td>Qwen3-0.6B 盲测已超过 bge-m3</td></tr>
+      <tr><td>云 API 起步</td><td>百炼 text-embedding-v4、智谱 embedding-3</td><td>百炼官方推荐；社区"落地默认解"</td><td>零运维、国内访问稳定</td></tr>
+      <tr><td>图文知识库</td><td>bge-m3 + bge-reranker-v2-m3 + 混合检索</td><td>阿里云开发者社区实战文章</td><td>召回与精排分离是标配</td></tr>
+      <tr><td>多模态新项目</td><td>Qwen3-VL-Embedding、Gemini Embedding 2</td><td>2026 下半年选型文章</td><td>仍属早期采用者阶段</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>BGE-M3 赢在"工程完备性 + 成本"，输在"质量上限"。说它是社区默认解是采用度事实，不是性能结论——这两个判断必须分开陈述。</p>
+  </div>
+</section>
+
+<section id="s09" data-nav="许可成本">
+  <h2><span class="num">09</span>许可成本</h2>
+  <p class="sub">比参数更危险的是许可条款和存储账单。</p>
+
+  <h3>许可陷阱清单</h3>
+  <div class="tw"><table>
+    <caption>表 6 · 常见许可的实际约束</caption>
+    <thead><tr><th>许可</th><th>代表模型</th><th>能否商用</th><th>注意点</th></tr></thead>
+    <tbody>
+      <tr><td>Apache 2.0 / MIT</td><td>Qwen3-Embedding、BGE-M3、Harrier、MiniLM</td><td>可以</td><td>保留版权声明即可，最省心</td></tr>
+      <tr><td>CC BY-NC 4.0</td><td>Jina v5-text / v5-omni</td><td><b>不可以</b></td><td>研究和个人可用；企业须商业授权</td></tr>
+      <tr><td>NVIDIA + Llama 3.1</td><td>llama-embed-nemotron-8b</td><td><b>不可以</b></td><td>明确仅研究与非商用</td></tr>
+      <tr><td>腾讯 KaLM 社区许可</td><td>KaLM-Embedding-Gemma3-12B</td><td>需核对</td><td>非 OSI 标准，法务确认后再用</td></tr>
+      <tr><td>Gemma 许可</td><td>EmbeddingGemma-300M</td><td>可以</td><td>受 Gemma 使用条款约束</td></tr>
+      <tr><td>闭源 API</td><td>OpenAI / Cohere / Voyage / 百炼 / 豆包</td><td>按服务条款</td><td>注意数据出境与日志留存</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>存储成本换算</h3>
+  <p>float32 下每维每百万条约 4MB，总空间 ≈ 维度 × 4MB；float16 减半、int8 为 1/4。HNSW 索引另需裸向量的 1.5–2 倍内存。</p>
+
+  <div class="grid3">
+    <div class="card"><div class="stat"><span class="v">4 GB</span><span class="u">1024 维 × 100 万条 float32</span></div></div>
+    <div class="card"><div class="stat"><span class="v">16 GB</span><span class="u">4096 维 × 100 万条 float32</span></div></div>
+    <div class="card"><div class="stat"><span class="v">−75%</span><span class="u">3072 → 768 维存储节省</span></div></div>
+  </div>
+
+  <div class="callout">
+    <p><b>换算陷阱：</b>"100 万条数据"要换算成向量条数——每篇文档切 5 块就是 500 万条向量，上表全部 ×5。BGE-M3 若启用稀疏向量，稀疏部分还要额外占一份与稠密量级相当的空间。</p>
+  </div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>768–1024 维是中文 RAG 的成本甜点区：从 256 升到 1024 维提升明显，1024 升到 3072 多数业务只差零点几个点。MRL 截断 + int8 量化可把成本压一个数量级。</p>
+  </div>
+</section>
+
+<section id="s10" data-nav="失效边界">
+  <h2><span class="num">10</span>失效边界</h2>
+  <p class="sub">八个高频踩坑与它们的可验证修法。</p>
+
+  <div class="tw"><table>
+    <caption>表 7 · 症状 / 根因 / 修法 / 验证</caption>
+    <thead><tr><th>症状</th><th>根因</th><th>修法</th><th>验证状态</th></tr></thead>
+    <tbody>
+      <tr><td>检索结果不相关</td><td>分块过大或跨语义边界；未用重排</td><td>512–1024 token 分块 + 64 重叠；加 cross-encoder</td><td>自有 query 集 Recall@5 对比</td></tr>
+      <tr><td>专有名词 / 编号召回不到</td><td>纯稠密向量对精确匹配弱</td><td>BGE-M3 稀疏通道或 BM25 混合检索，RRF 融合</td><td>构造编号查询集实测</td></tr>
+      <tr><td>切换模型后分数全乱</td><td>换模型必须全量重建索引</td><td>锁定模型版本；建库时记录 model revision</td><td>维度相同也不混用</td></tr>
+      <tr><td>截断后相似度异常</td><td>先归一化后截断，模长失真</td><td>先切片再独立 L2 归一化</td><td>检查向量模长≈1</td></tr>
+      <tr><td>短文本被静默截断</td><td>模型 512 token 上限（e5、bge-zh-v1.5）</td><td>核对 maxToken 与 chunk_size；改长上下文模型</td><td>统计超长分块占比</td></tr>
+      <tr><td>加了指令反而掉点</td><td>聚类是对称任务，不该加查询指令</td><td>按任务类型决定是否加前缀；多语言用英文指令</td><td>消融对比有/无指令</td></tr>
+      <tr><td>榜单高分但线上差</td><td>领域语料不匹配；MMEB 缺难负例</td><td>50–200 条自有标注 query–doc 对评测</td><td>Recall@5 / MRR 对比 2–3 候选</td></tr>
+      <tr><td>PDF 图表信息丢失</td><td>OCR 只拿字符，丢柱高与表格行列</td><td>原生 PDF 向量或页面渲染图编码 + 保留 OCR 文本双路</td><td>构造图表查询验证</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="grid2">
+    <div class="card red"><h3>不要做的事</h3><p>按总分选模型；在对称聚类任务加查询前缀；把 CC BY-NC 模型直接商用；用维度大小推断能力强弱；相信厂商自测的"第一"。</p></div>
+    <div class="card green"><h3>应该做的事</h3><p>看检索子榜；固定模型版本；保留重排环节；用真实业务 query 自测；在成本预算内挑检索效果最好的候选。</p></div>
+  </div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>绝大多数"模型不行"的抱怨，根因在分块策略、前缀约定、索引版本或缺少重排，而不是模型本身。先排查工程链路，再考虑换模型。</p>
+  </div>
+</section>
+
+<section id="s11" data-nav="落地路径">
+  <h2><span class="num">11</span>落地路径</h2>
+  <p class="sub">从约束出发的决策树与五步实施顺序。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 380" role="img" aria-label="嵌入模型选型决策树">
+        <defs>
+          <marker id="arrow11" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#4A505A"/>
+          </marker>
+        </defs>
+        <rect x="40" y="36" width="300" height="56" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="56" y="60" text-anchor="start" font-size="13" font-weight="600" fill="#1F5288">数据能否出网？</text>
+        <text x="56" y="80" text-anchor="start" font-size="11" fill="#4A505A">不能 → 自托管；能 → API 起步</text>
+        <rect x="520" y="36" width="380" height="56" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="536" y="60" text-anchor="start" font-size="13" font-weight="600" fill="#0A5750">能：百炼 v4 / 豆包 / OpenAI</text>
+        <text x="536" y="80" text-anchor="start" font-size="11" fill="#4A505A">零运维，注意数据合规</text>
+        <rect x="40" y="116" width="300" height="56" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="56" y="140" text-anchor="start" font-size="13" font-weight="600" fill="#1F5288">信息是否只在文字里？</text>
+        <text x="56" y="160" text-anchor="start" font-size="11" fill="#4A505A">含图表 / 音视频 → 多模态</text>
+        <rect x="520" y="116" width="380" height="56" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="536" y="140" text-anchor="start" font-size="13" font-weight="600" fill="#0A5750">纯文本：Qwen3-Embedding</text>
+        <text x="536" y="160" text-anchor="start" font-size="11" fill="#4A505A">4B / 8B 求质量，0.6B 求轻量</text>
+        <rect x="40" y="196" width="300" height="56" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="56" y="220" text-anchor="start" font-size="13" font-weight="600" fill="#1F5288">需要术语精确命中？</text>
+        <text x="56" y="240" text-anchor="start" font-size="11" fill="#4A505A">编号 / 型号 / 专有名词</text>
+        <rect x="520" y="196" width="380" height="56" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="536" y="220" text-anchor="start" font-size="13" font-weight="600" fill="#8F3F06">是：BGE-M3 混合检索</text>
+        <text x="536" y="240" text-anchor="start" font-size="11" fill="#4A505A">稠密 + 稀疏 + RRF 融合</text>
+        <rect x="40" y="276" width="300" height="56" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="56" y="300" text-anchor="start" font-size="13" font-weight="600" fill="#1F5288">有音视频统一检索需求？</text>
+        <text x="56" y="320" text-anchor="start" font-size="11" fill="#4A505A">否则文本 + OCR/ASR 更划算</text>
+        <rect x="520" y="276" width="380" height="56" rx="6" fill="#F0EAF9" stroke="#6D3FB5"/>
+        <text x="536" y="300" text-anchor="start" font-size="13" font-weight="600" fill="#5A3099">是：Gemini 2 / Qwen3-VL-Emb</text>
+        <text x="536" y="320" text-anchor="start" font-size="11" fill="#4A505A">前者全模态 API，后者可自托管</text>
+        <line x1="342" y1="64" x2="516" y2="64" stroke="#4A505A" marker-end="url(#arrow11)"/>
+        <line x1="342" y1="144" x2="516" y2="144" stroke="#4A505A" marker-end="url(#arrow11)"/>
+        <line x1="342" y1="224" x2="516" y2="224" stroke="#4A505A" marker-end="url(#arrow11)"/>
+        <line x1="342" y1="304" x2="516" y2="304" stroke="#4A505A" marker-end="url(#arrow11)"/>
+        <text x="40" y="364" text-anchor="start" font-size="11" fill="#4A505A">四个判断按其上到下顺序执行；命中即停，继续下一个判断细化方案。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 4 · 选型决策树。</b>先定部署形态，再定模态与检索模式。来源：<span class="src">作者综合前文证据绘制，2026</span></figcaption>
+  </figure>
+
+  <h3>五步实施顺序</h3>
+  <ol class="steps">
+    <li><b>定约束</b>写出数据能否出网、显存预算、语言范围、最大文档长度四个硬约束。</li>
+    <li><b>建候选池</b>按决策树选 2–3 个候选，核对许可条款与 maxToken。</li>
+    <li><b>造评测集</b>准备 50–200 条真实业务 query 与标注文档，覆盖难例与精确匹配例。</li>
+    <li><b>跑对比</b>统一分块策略，比 Recall@5 / MRR；再叠加重排看增量。</li>
+    <li><b>锁版本上线</b>记录模型名、revision、维度、前缀约定；换任一项即全量重建。</li>
+  </ol>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>决策顺序应是"约束 → 候选 → 自测 → 锁版本"，而不是"榜单 → 第一名 → 上线"。前者能在半小时内淘汰不合适的候选，后者往往在上线后才发现领域失配。</p>
+  </div>
+</section>
+
+<section id="s12" data-nav="结论与来源">
+  <h2><span class="num">12</span>结论与来源</h2>
+  <p class="sub">哪些是证据，哪些是判断。</p>
+
+  <div class="grid2">
+    <div class="card green"><h3>有证据支持</h3><p>MRL 截断可大幅省存储且质量损失小；换模型必须重建索引；BGE-M3 下载量第一；WeMM-9B 在 MMEB-v2 得 80.6；Jina v5 为非商用许可。</p></div>
+    <div class="card amber"><h3>是观点不是共识</h3><p>"质量优先于社区惯性""多模态尚未成为默认""768–1024 维是甜点"——这些是作者基于 2026-12 公开信息的取舍判断，会随模型迭代变化。</p></div>
+  </div>
+
+  <p>本文档的所有分数都带时间点与来源。榜单条目大量为自报结果，评测脚本与配置未必严格对齐；引用时请以官方实时页面为准。</p>
+
+  <h3>一手来源</h3>
+  <ol class="refs">
+    <li>Qwen 团队，<i>Qwen3-VL-Embedding and Qwen3-VL-Reranker 官方博客</i>，2026-01。<span class="t">qwen.ai/blog?id=qwen3-vl-embedding</span></li>
+    <li>Qwen 团队，<i>Qwen3-Embedding 官方博客</i>，2025。<span class="t">qwenlm.github.io/zh/blog/qwen3-embedding</span></li>
+    <li>腾讯微信视觉团队，<i>WeMM-Embedding 技术报告</i>与模型卡，2026-09。<span class="t">arXiv:2608.24053 · huggingface.co/tencent/WeMM-Embedding-9B</span></li>
+    <li>字节 Seed 团队，<i>Seed1.6-Embedding 项目页</i>与火山引擎模型文档，2026。<span class="t">seed1-6-embedding.github.io · console.volcengine.com</span></li>
+    <li>Jina AI，<i>jina-embeddings-v5-omni 模型页</i>与 SIGIR 2026 论文，2026-05。<span class="t">arXiv:2605.08384</span></li>
+    <li>Google，<i>Gemini Embedding 2 文档</i>与 EmbeddingGemma 模型卡，2026。<span class="t">ai.google.dev/gemini-api/docs/models/gemini-embedding-2</span></li>
+    <li>阿里云百炼，<i>向量与重排序模型选择文档</i>，2026-11。<span class="t">help.aliyun.com/zh/model-studio/embedding-rerank-model</span></li>
+    <li>Cohere，<i>Embed 5 官方博客</i>，2026。<span class="t">cohere.com/blog/embed-5</span></li>
+    <li>Voyage AI，<i>Voyage 4 官方博客</i>，2026-01。<span class="t">blog.voyageai.com/2026/01/15/voyage-4</span></li>
+    <li>Kusupati et al., <i>Matryoshka Representation Learning</i>，2022。<span class="t">arXiv:2202.11214</span></li>
+    <li>TIGER-Lab，<i>MMEB Leaderboard</i>与 MMEB-V2/V3 数据集，2026。<span class="t">huggingface.co/spaces/TIGER-Lab/MMEB-Leaderboard</span></li>
+    <li>Hugging Face，<i>MTEB Leaderboard</i>。<span class="t">huggingface.co/spaces/mteb/leaderboard</span></li>
+  </ol>
+
+  <h3>榜单与二手来源</h3>
+  <ol class="refs">
+    <li>硅基 AGI 探索者，<i>Embedding 模型 2026 排行：中文检索场景实测</i>，2026-06。<span class="t">guijiagi.com/posts/embedding-model-2026-chinese-retrieval-benchmark</span></li>
+    <li>八木子的树，<i>10 分钟看懂嵌入模型选型</i>，稀土掘金，2026-12。<span class="t">juejin.cn/post/7715759698478186539</span></li>
+    <li>Zilliz 中国，<i>2026 下半年 Embedding 怎么选</i>，2026。<span class="t">zilliz.com.cn/blog/2026-embedding-model-selection-qwen3-colpali-rag</span></li>
+    <li>阿里云开发者社区，<i>Dify 工作流搭建与知识库实战</i>，2026。<span class="t">developer.aliyun.com</span></li>
+    <li>FastGPT，<i>内置 Embedding 模型参数参考</i>，2026-09。<span class="t">fastgpt.io/reference/embedding-model-reference</span></li>
+    <li>SOTA2 / Papers with Code，<i>MMEB-V2 / MMEB-v3 聚合榜单</i>，2026。<span class="t">sota2.com · paperswithcode.co</span></li>
+    <li>databubble / theworldofai，<i>HuggingFace 模型下载量统计</i>，2026-12。<span class="t">databubble.co · theworldofai.org</span></li>
+  </ol>
+
+  <div class="verdict">
+    <h4>收尾判断</h4>
+    <p>嵌入模型的选择是一个受约束优化问题：先锁死部署与合规边界，再在候选池里用自有数据做检索评测，最后把维度、量化和重排作为成本旋钮。任何脱离约束谈"最优"的排行榜结论，都只能当候选名单看。</p>
+  </div>
+</section>
+
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>嵌入模型全面研究报告：从原理到选型</span>
+    <span class="copy">© 2026 军舰</span>
+  </div>
+</footer>
+
+</body>
+</html>

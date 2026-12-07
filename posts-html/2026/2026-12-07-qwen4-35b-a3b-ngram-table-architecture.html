@@ -1,0 +1,913 @@
+<!DOCTYPE html>
+<!--
+  ════════════════════════════════════════════════════════════════════════════
+  ai-research-doc · 骨架模板（风格唯一来源）
+  ════════════════════════════════════════════════════════════════════════════
+  用法：不要手抄本文件。用 scripts/build_doc.py 从这里读骨架：
+      python3 scripts/build_doc.py out.html --title "..." --kicker "..." \
+              --lead "..." --date 2026-12-04 --sections ch01.html ch02.html
+  或（不想用脚本时）复制本文件，把 main 里那个「章节占位标记」逐段替换为章节内容。
+  ⚠ 骨架正文里那个占位标记必须恰好出现 1 次 —— 注释里也不要再写它，
+    否则字符串替换会命中多次、成品内容静默翻倍（build_doc.py 会断言拦截）。
+
+  三条铁律：
+    1. 只用本文件已定义的 class，不要自造类名。自造类名 = 风格漂移。
+    2. 只用 :root 里已定义的 CSS 变量取色，SVG 里 fill/stroke 显式写 hex
+       （hex 必须来自 references/html-contract.md 的配色表）。
+    3. 零外部依赖：不引 CDN 字体 / 图标库 / 图表库 / 图片外链。
+       字体走系统栈，图表手写 SVG，位图必须 base64 内嵌。
+  ════════════════════════════════════════════════════════════════════════════
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Qwen4-35B-A3B 用 1000 万行、每行 2048 维的 n-gram 表存下 20.5B 静态参数，只查不算；35B 主干则配混合注意力撑起 1M 上下文。逐层拆解 16 路哈希查表、层 2 注入动机、三档存储部署账与缺少消融的证据边界。">
+<meta name="keywords" content="qwen4, n-gram-table, conditional-memory, moe, long-context, local-deployment">
+<meta name="author" content="军舰">
+<meta name="date" content="2026-12-07">
+<title>Qwen4-35B-A3B 架构拆解：N-gram 表为何参数多、算力零</title>
+<style>
+/* ═══════════════ 1. 设计令牌（唯一取色来源） ═══════════════ */
+:root{
+  /* 纸面与文字三级灰阶 —— 全部 ≥3.0 对比度（纸白底 #FBFAF7） */
+  --paper:#FBFAF7;      /* 页面底色 */
+  --card:#FFFFFF;       /* 卡片底色 */
+  --ink:#16181D;        /* ≈9.9  正文 / 标题 */
+  --ink2:#333941;       /* ≈4.2  导语 / 表头 / 图注强调 */
+  --ink3:#4A505A;       /* ≈3.0  图注 / meta / 来源 / 坐标轴标签 */
+  /* 线条 */
+  --line:#E3DFD6;       /* 常规描边 */
+  --line2:#EFEBE2;      /* 表格斑马纹 / 浅分隔 */
+  /* 语义色：原色只用于色块 / 底纹 / 描边 */
+  --amber:#B45309;  --green:#2E7D32;  --blue:#2F6FB0;
+  --teal:#0F766E;   --purple:#6D3FB5; --red:#B3261E;
+  /* 语义色的「文字版」：凡当文字用一律用 -t，确保小字 ≥3.0 */
+  --amber-t:#8F3F06; --green-t:#1B5820; --blue-t:#1F5288;
+  --teal-t:#0A5750;  --purple-t:#5A3099; --red-t:#8E1C16;
+  /* 语义浅底（airiness 靠浅底纹获得，不靠把字冲淡） */
+  --amberbg:#FBF1E4; --greenbg:#EAF4EA; --bluebg:#E9F1F9;
+  --tealbg:#E6F2F1;  --purplebg:#F0EAF9; --redbg:#FBEAE8;
+  /* 语义浅底的配套描边（= 浅底色压暗一档） */
+  --amberline:#EBD9BF; --greenline:#CFE3CF; --blueline:#CBDCEE;
+  --tealline:#C6DFDC;  --purpleline:#DCCEEF; --redline:#F0CFCB;
+  /* 尺度 */
+  --maxw:1060px; --radius:10px; --gap:24px;
+}
+
+/* ═══════════════ 2. 基础排版 ═══════════════ */
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font:16px/1.75 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",
+       "PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  /* 全局兜底：防止长 token 撑破页面（坑 #12） */
+  overflow-wrap:break-word;
+}
+.wrap{max-width:var(--maxw); margin:0 auto; padding:0 24px}
+h1,h2,h3,h4{line-height:1.35; margin:0 0 .5em; font-weight:650; letter-spacing:-.01em}
+h1{font-size:34px}
+h2{font-size:25px}
+h3{font-size:19px}
+h4{font-size:16px}
+p{margin:0 0 1em}
+a{color:var(--blue-t); text-decoration:none; border-bottom:1px solid var(--line)}
+a:hover{border-bottom-color:var(--blue-t)}
+strong{font-weight:650}
+ul,ol{margin:0 0 1em; padding-left:1.4em}
+li{margin:.3em 0}
+hr{border:0; border-top:1px solid var(--line); margin:32px 0}
+
+/* 行内代码 / 代码块：绝不加 white-space:nowrap（坑 #12） */
+code{
+  font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--line2); padding:1px 5px; border-radius:4px;
+  overflow-wrap:anywhere;
+}
+pre{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:14px 16px; overflow-x:auto; margin:0 0 1em;
+}
+pre code{background:none; padding:0; font-size:13.5px; line-height:1.65}
+
+/* ═══════════════ 3. 页首（hero） ═══════════════ */
+header.hero{padding:64px 0 36px; border-bottom:1px solid var(--line)}
+.kicker{
+  font-size:12.5px; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--amber-t); font-weight:650; margin:0 0 14px;
+}
+header.hero h1{margin:0 0 16px; max-width:22em}
+.lead{font-size:18px; color:var(--ink2); margin:0 0 20px; max-width:44em}
+.meta{font-size:13px; color:var(--ink3); display:flex; flex-wrap:wrap; gap:6px 18px}
+.meta span::before{content:"·"; margin-right:18px; color:var(--line)}
+.meta span:first-child::before{content:none; margin:0}
+
+/* ═══════════════ 4. 粘性目录 ═══════════════ */
+nav{
+  position:sticky; top:0; z-index:20;
+  background:rgba(251,250,247,.92); backdrop-filter:saturate(1.4) blur(8px);
+  border-bottom:1px solid var(--line);
+}
+nav .wrap{display:flex; gap:4px; overflow-x:auto; padding-top:8px; padding-bottom:8px}
+nav a{
+  flex:0 0 auto; font-size:13.5px; color:var(--ink2);
+  padding:5px 10px; border-radius:6px; border:0; white-space:nowrap;
+}
+nav a:hover{background:var(--line2); color:var(--ink)}
+/* 锚点跳转留白：否则标题被粘性导航压住（坑 #15） */
+section{scroll-margin-top:24px}
+
+/* ═══════════════ 5. 章节 ═══════════════ */
+main{padding:8px 0 72px}
+section{padding:60px 0 0}
+section>h2{display:flex; align-items:baseline; gap:12px; margin-bottom:20px}
+section>h2 .num{
+  font-size:13px; font-weight:700; letter-spacing:.06em;
+  color:var(--amber-t); flex:0 0 auto;
+}
+.sub{font-size:14.5px; color:var(--ink3); margin:-10px 0 22px}
+
+/* ═══════════════ 6. 卡片与栅格（子项必须 min-width:0，坑 #10） ═══════════════ */
+.card{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:20px 22px; margin:0 0 var(--gap); min-width:0;
+}
+.card>h3,.card>h4{margin-top:0}
+.card>:last-child{margin-bottom:0}
+.grid2,.grid3{display:grid; gap:var(--gap); margin:0 0 var(--gap)}
+.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid2>*,.grid3>*,.axis>div{min-width:0}
+@media(max-width:860px){ .grid2,.grid3{grid-template-columns:minmax(0,1fr)} }
+
+/* 语义底纹卡片：底色用 *bg，描边用 *line，标题文字用 *-t */
+.card.amber{background:var(--amberbg); border-color:var(--amberline)}
+.card.green{background:var(--greenbg); border-color:var(--greenline)}
+.card.blue{background:var(--bluebg);  border-color:var(--blueline)}
+.card.teal{background:var(--tealbg);  border-color:var(--tealline)}
+.card.purple{background:var(--purplebg); border-color:var(--purpleline)}
+.card.red{background:var(--redbg);   border-color:var(--redline)}
+.card.amber h3,.card.amber h4{color:var(--amber-t)}
+.card.green h3,.card.green h4{color:var(--green-t)}
+.card.blue h3,.card.blue h4{color:var(--blue-t)}
+.card.teal h3,.card.teal h4{color:var(--teal-t)}
+.card.purple h3,.card.purple h4{color:var(--purple-t)}
+.card.red h3,.card.red h4{color:var(--red-t)}
+
+/* 结论框（每章末尾的判断） */
+.verdict{
+  border-left:3px solid var(--amber); background:var(--amberbg);
+  border-radius:0 var(--radius) var(--radius) 0;
+  padding:16px 20px; margin:20px 0 0;
+}
+.verdict h4{color:var(--amber-t); margin:0 0 6px; font-size:15px}
+.verdict p:last-child{margin-bottom:0}
+
+/* 提示框（中性） */
+.callout{
+  border:1px dashed var(--line); border-radius:var(--radius);
+  padding:14px 18px; margin:0 0 var(--gap); color:var(--ink2); font-size:15px;
+}
+.callout>:last-child{margin-bottom:0}
+
+/* ═══════════════ 7. 数据元件 ═══════════════ */
+.stat{display:flex; flex-direction:column; gap:2px; min-width:0}
+.stat .v{font-size:30px; font-weight:700; line-height:1.15; color:var(--ink)}
+.stat .u{font-size:12.5px; color:var(--ink3)}
+.tag,.pill{
+  display:inline-block; font-size:11.5px; font-weight:600; line-height:1;
+  padding:4px 8px; border-radius:999px; margin:0 4px 4px 0;
+  background:var(--line2); color:var(--ink2);
+}
+.tag.amber{background:var(--amberbg); color:var(--amber-t)}
+.tag.green{background:var(--greenbg); color:var(--green-t)}
+.tag.blue{background:var(--bluebg);  color:var(--blue-t)}
+.tag.teal{background:var(--tealbg);  color:var(--teal-t)}
+.tag.purple{background:var(--purplebg); color:var(--purple-t)}
+.tag.red{background:var(--redbg);   color:var(--red-t)}
+
+/* 键值表（紧凑事实列表） */
+.kv{display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:0 0 1em; font-size:15px}
+.kv dt{color:var(--ink3); white-space:nowrap}
+.kv dd{margin:0; min-width:0}
+
+/* 步骤条（上手路径 / 落地顺序） */
+.steps{list-style:none; padding:0; margin:0 0 var(--gap); counter-reset:st}
+.steps>li{
+  position:relative; padding:0 0 18px 38px; margin:0;
+  border-left:1px solid var(--line); counter-increment:st;
+}
+.steps>li:last-child{border-left-color:transparent; padding-bottom:0}
+.steps>li::before{
+  content:counter(st); position:absolute; left:-13px; top:0;
+  width:26px; height:26px; border-radius:50%;
+  background:var(--card); border:1px solid var(--line);
+  color:var(--amber-t); font-size:12.5px; font-weight:700;
+  display:flex; align-items:center; justify-content:center;
+}
+.steps>li>b{display:block; margin-bottom:2px}
+
+/* ═══════════════ 8. 表格 ═══════════════ */
+.tw{overflow-x:auto; margin:0 0 var(--gap)}   /* 表内横向滚动是设计内的 */
+table{width:100%; border-collapse:collapse; font-size:14.5px; background:var(--card)}
+caption{caption-side:top; text-align:left; font-size:13px; color:var(--ink3); padding-bottom:8px}
+th,td{padding:9px 12px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top}
+thead th{
+  font-size:12.5px; letter-spacing:.04em; color:var(--ink2);
+  border-bottom:1.5px solid var(--ink3); white-space:nowrap;
+}
+tbody tr:nth-child(even){background:var(--line2)}
+td.num,th.num{text-align:right; font-variant-numeric:tabular-nums}
+/* 窄屏：表格转块级横向滚动，绝不允许撑破页面（坑 #10 / [C]） */
+@media(max-width:760px){ table{display:block; overflow-x:auto} }
+
+/* ═══════════════ 9. 图表（手写 SVG） ═══════════════ */
+figure{margin:0 0 32px; min-width:0}
+.fig-box{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:16px; overflow-x:auto; min-width:0;
+}
+.fig-box svg{display:block; width:100%; height:auto; min-width:600px}
+figcaption{font-size:13px; color:var(--ink3); margin-top:10px; line-height:1.6}
+figcaption b{color:var(--ink2); font-weight:650}
+/* 位图（仅在无法用 SVG 表达时使用，必须 base64 内嵌） */
+figure img{display:block; max-width:100%; height:auto; border-radius:6px; margin:0 auto}
+
+/* ═══════════════ 10. 来源与页脚 ═══════════════ */
+.src{font-size:13px; color:var(--ink3); margin:6px 0 0}
+.src a{color:var(--ink3); border-bottom-color:var(--line)}
+ol.refs{font-size:13.5px; color:var(--ink2); padding-left:1.6em}
+ol.refs li{margin:.45em 0}
+ol.refs .t{color:var(--ink3)}
+footer{
+  border-top:1px solid var(--line); padding:28px 0 56px;
+  font-size:13px; color:var(--ink3);
+}
+footer .wrap{display:flex; flex-wrap:wrap; gap:8px 24px; justify-content:space-between}
+footer .copy{white-space:nowrap}   /* 版权行不折行，避免「© 2026」与主体被拆开 */
+
+/* ═══════════════ 11. 打印 ═══════════════ */
+@media print{
+  nav{display:none}
+  section{padding-top:28px; break-inside:avoid}
+  figure,.card,.verdict{break-inside:avoid}
+  body{background:#fff}
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="kicker">AI 技术研究</p>
+    <h1>Qwen4-35B-A3B 架构拆解：N-gram 表为何参数多、算力零</h1>
+    <p class="lead">Qwen4-35B-A3B 把 20.5B 参数放进只查不算的 N-gram 表：1000 万行 × 2048 维的 PLE 表做 O(1) 记忆检索。35B 主干负责计算，逐层拆解表结构、16 行查表路径、放在第 2 层的动机与三层存储部署账。</p>
+    <div class="meta">
+      <span>2026-12-07</span>
+      <span>军舰</span>
+      <span>一张 1000 万行的表，改写端侧部署的成本结构</span>
+      <span>单文件 HTML · 零外部依赖</span>
+    </div>
+  </div>
+</header>
+
+<nav>
+  <div class="wrap">
+    <!-- 目录项由 build_doc.py 从各章节的 data-nav 自动生成；手写时按需增删 -->
+    <!--NAV_START-->
+    <a href="#s01">01 大白话版</a>
+    <a href="#s02">02 摘要</a>
+    <a href="#s03">03 参数账本</a>
+    <a href="#s04">04 总体架构</a>
+    <a href="#s05">05 表的形状</a>
+    <a href="#s06">06 查表路径</a>
+    <a href="#s07">07 为何在第 2 层</a>
+    <a href="#s08">08 长上下文</a>
+    <a href="#s09">09 部署账本</a>
+    <a href="#s10">10 证据与边界</a>
+    <a href="#s11">11 判断与落地</a>
+    <!--NAV_END-->
+  </div>
+</nav>
+
+<main>
+<div class="wrap">
+
+<section id="s01" data-nav="大白话版">
+  <h2><span class="num">01</span>大白话版：一张只查不算的表</h2>
+  <p class="sub">不懂算法也能读懂：把「算出来」变成「查出来」。</p>
+  <p>如果这一整篇只记住一件事，就记住这个类比。大模型平时回答问题，是一个字一个字现场算出来的；Qwen4-35B-A3B 额外带了一本<strong>提前写好的「联想词典」</strong>——看到某几个连续的字，直接翻到对应那页，把写好在那里的联想抄进答案。你不需要懂里面的乘法，只要理解「算出来」和「查出来」是两回事。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 270" role="img" aria-label="对比图：普通计算每个字都要一步步算，N-gram 表提前存好答案、用时只做一次查找">
+        <text x="40" y="30" text-anchor="start" font-size="14" fill="#16181D">同一件事的两种做法：现场算，还是提前写好直接查</text>
+        <rect x="40" y="48" width="420" height="170" rx="8" fill="#E9F1F9" stroke="#CBDCEE"/>
+        <text x="250" y="76" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">普通计算：每次现场算</text>
+        <rect x="60" y="98" width="105" height="44" rx="6" fill="#FFFFFF" stroke="#CBDCEE"/>
+        <text x="112" y="126" text-anchor="middle" font-size="12" fill="#1F5288">输入词组</text>
+        <rect x="192" y="98" width="120" height="44" rx="6" fill="#FFFFFF" stroke="#CBDCEE"/>
+        <text x="252" y="126" text-anchor="middle" font-size="12" fill="#1F5288">一步步算</text>
+        <rect x="339" y="98" width="101" height="44" rx="6" fill="#FFFFFF" stroke="#CBDCEE"/>
+        <text x="389" y="126" text-anchor="middle" font-size="12" fill="#1F5288">结果</text>
+        <line x1="167" y1="120" x2="189" y2="120" stroke="#4A505A"/>
+        <line x1="314" y1="120" x2="336" y2="120" stroke="#4A505A"/>
+        <text x="250" y="170" text-anchor="middle" font-size="11" fill="#4A505A">每生成一个字，都要重新算一遍</text>
+        <text x="250" y="192" text-anchor="middle" font-size="11" fill="#4A505A">算力花在计算上</text>
+        <rect x="500" y="48" width="420" height="170" rx="8" fill="#FBF1E4" stroke="#EBD9BF"/>
+        <text x="710" y="76" text-anchor="middle" font-size="13" font-weight="600" fill="#8F3F06">N-gram 表：提前存好直接查</text>
+        <rect x="520" y="98" width="105" height="44" rx="6" fill="#FFFFFF" stroke="#EBD9BF"/>
+        <text x="572" y="126" text-anchor="middle" font-size="12" fill="#8F3F06">输入词组</text>
+        <rect x="652" y="98" width="120" height="44" rx="6" fill="#FFFFFF" stroke="#EBD9BF"/>
+        <text x="712" y="126" text-anchor="middle" font-size="12" fill="#8F3F06">翻到那页</text>
+        <rect x="799" y="98" width="101" height="44" rx="6" fill="#FFFFFF" stroke="#EBD9BF"/>
+        <text x="849" y="126" text-anchor="middle" font-size="12" fill="#8F3F06">现成答案</text>
+        <line x1="627" y1="120" x2="649" y2="120" stroke="#4A505A"/>
+        <line x1="774" y1="120" x2="796" y2="120" stroke="#4A505A"/>
+        <text x="710" y="170" text-anchor="middle" font-size="11" fill="#4A505A">答案在训练时就写好了</text>
+        <text x="710" y="192" text-anchor="middle" font-size="11" fill="#4A505A">用时只做一次查找，几乎不耗算力</text>
+        <rect x="40" y="238" width="880" height="26" rx="6" fill="#F0EAF9" stroke="#DCCEEF"/>
+        <text x="480" y="256" text-anchor="middle" font-size="12" font-weight="600" fill="#5A3099">一句话：把「算出来」变成「查出来」——这就是 PLE 表做的全部事情。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 1 · 算与查。</b>左边是普通神经网络的做法，右边是查表层引入的新路径；两者并存，不是替代关系。</figcaption>
+  </figure>
+  <p>这本「词典」有多大？<strong>1000 万行，每行固定存 2048 个数字。</strong>你可以想象成一本有 1000 万页的电话本，每页密密麻麻写着 2048 个数——总共约 205 亿个数，也就是后面反复出现的「20.5B 参数」。它在完整权重里占了三分之一以上，却几乎不吃算力。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 280" role="img" aria-label="表的形状：1000 万行乘以 2048 列，等于 20.5B 参数，对应 BF16 40.96GB、FP8 20.5GB 三档存储">
+        <text x="40" y="28" text-anchor="start" font-size="14" fill="#16181D">一本 1000 万行 × 2048 列的大表</text>
+        <rect x="40" y="52" width="200" height="44" rx="6" fill="#E9F1F9" stroke="#CBDCEE"/>
+        <text x="140" y="80" text-anchor="middle" font-size="12" fill="#1F5288">行数 = 10,000,000</text>
+        <rect x="40" y="106" width="200" height="44" rx="6" fill="#E9F1F9" stroke="#CBDCEE"/>
+        <text x="140" y="134" text-anchor="middle" font-size="12" fill="#1F5288">每行 2048 个数字</text>
+        <line x1="242" y1="74" x2="298" y2="100" stroke="#4A505A"/>
+        <line x1="242" y1="128" x2="298" y2="112" stroke="#4A505A"/>
+        <rect x="302" y="46" width="290" height="160" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <rect x="316" y="60" width="262" height="13" fill="#EBD9BF"/>
+        <rect x="316" y="80" width="262" height="13" fill="#EBD9BF"/>
+        <rect x="316" y="100" width="262" height="13" fill="#EBD9BF"/>
+        <rect x="316" y="120" width="262" height="13" fill="#EBD9BF"/>
+        <rect x="316" y="140" width="262" height="13" fill="#EBD9BF"/>
+        <rect x="316" y="160" width="262" height="13" fill="#EBD9BF"/>
+        <text x="447" y="194" text-anchor="middle" font-size="11" fill="#8F3F06">…共 1000 万行</text>
+        <line x1="594" y1="126" x2="632" y2="126" stroke="#B45309"/>
+        <rect x="636" y="52" width="284" height="38" rx="5" fill="#E6F2F1" stroke="#C6DFDC"/>
+        <text x="652" y="76" text-anchor="start" font-size="12" fill="#0A5750">BF16 · 40.96 GB</text>
+        <rect x="636" y="102" width="284" height="38" rx="5" fill="#E6F2F1" stroke="#C6DFDC"/>
+        <text x="652" y="126" text-anchor="start" font-size="12" fill="#0A5750">FP8 · 20.5 GB</text>
+        <rect x="636" y="152" width="284" height="38" rx="5" fill="#E6F2F1" stroke="#C6DFDC"/>
+        <text x="652" y="176" text-anchor="start" font-size="12" fill="#0A5750">IQ4_NL · 11.52 GB</text>
+        <text x="40" y="252" text-anchor="start" font-size="14" font-weight="600" fill="#8F3F06">10,000,000 行 × 2,048 个数字 ≈ 205 亿个 = 20.5B 参数</text>
+      </svg>
+    </div>
+    <figcaption><b>图 2 · 表的规模与三档存储。</b>容量来自行数，不来自算力；换精度就能在质量与内存之间滑档，这是普通模型没有的自由度。</figcaption>
+  </figure>
+  <p>最后一个问题：不可能是每个词组都单独占一行——两字词有一百万亿种组合，三字词更是天文数字，根本存不下。做法是给每个词组算一个「页码」，让它按规则落到表里的某一行。为了让查表可靠，同一词组会用 <strong>16 种不同规则各查一次</strong>：8 种查两字词，8 种查三字词。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 330" role="img" aria-label="查表流程：两字词和三字词各用 8 个哈希头查出 16 行，合并后经门控和短卷积写回 4 条残差流">
+        <text x="40" y="28" text-anchor="start" font-size="14" fill="#16181D">读到「北京烤鸭」时，实际发生了什么</text>
+        <rect x="40" y="52" width="230" height="56" rx="6" fill="#E9F1F9" stroke="#CBDCEE"/>
+        <text x="155" y="75" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">两字词</text>
+        <text x="155" y="93" text-anchor="middle" font-size="11" fill="#4A505A">8 个规则 → 8 行</text>
+        <rect x="40" y="126" width="230" height="56" rx="6" fill="#E9F1F9" stroke="#CBDCEE"/>
+        <text x="155" y="149" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">三字词</text>
+        <text x="155" y="167" text-anchor="middle" font-size="11" fill="#4A505A">8 个规则 → 8 行</text>
+        <line x1="272" y1="80" x2="306" y2="102" stroke="#4A505A"/>
+        <line x1="272" y1="154" x2="306" y2="132" stroke="#4A505A"/>
+        <rect x="310" y="76" width="180" height="84" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="400" y="106" text-anchor="middle" font-size="14" font-weight="600" fill="#8F3F06">PLE 表</text>
+        <text x="400" y="128" text-anchor="middle" font-size="11" fill="#4A505A">取出 16 行</text>
+        <text x="400" y="146" text-anchor="middle" font-size="11" fill="#4A505A">每行 2048 个数字</text>
+        <line x1="492" y1="118" x2="546" y2="118" stroke="#4A505A"/>
+        <rect x="550" y="84" width="150" height="68" rx="6" fill="#E6F2F1" stroke="#C6DFDC"/>
+        <text x="625" y="112" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">合并 16 行</text>
+        <text x="625" y="132" text-anchor="middle" font-size="11" fill="#4A505A">拼成一份联想</text>
+        <line x1="702" y1="118" x2="744" y2="118" stroke="#4A505A"/>
+        <rect x="748" y="76" width="172" height="84" rx="6" fill="#F0EAF9" stroke="#DCCEEF"/>
+        <text x="834" y="104" text-anchor="middle" font-size="13" font-weight="600" fill="#5A3099">筛选 + 抹平</text>
+        <text x="834" y="126" text-anchor="middle" font-size="11" fill="#4A505A">只留下用得上的</text>
+        <text x="834" y="144" text-anchor="middle" font-size="11" fill="#4A505A">写回 4 条信息通道</text>
+        <rect x="40" y="232" width="880" height="82" rx="6" fill="#FFFFFF" stroke="#E3DFD6"/>
+        <text x="60" y="256" text-anchor="start" font-size="12" fill="#16181D">① 查 16 次是买保险：8 个「索引员」用不同规则找同一个词，一个查错，其余 15 个还能找对。</text>
+        <text x="60" y="281" text-anchor="start" font-size="12" fill="#16181D">② 筛选：表里的联想是无条件写的，遇到语境不对就压下去，不硬塞进答案。</text>
+        <text x="60" y="306" text-anchor="start" font-size="12" fill="#16181D">③ 抹平：把相邻几个字的联想揉在一起，避免信号忽强忽弱。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 3 · 16 行到一次注入。</b>多头查表对抗「撞车」、门控过滤错配、短卷积平滑信号，三层保险缺一不可。</figcaption>
+  </figure>
+  <p>三点收尾，帮你把这一章彻底记住：</p>
+  <ol>
+    <li><strong>它不是「概率表」，是「联想词典」。</strong>给它几个连续的字，它还给你一串已经写好的联想内容，而不是告诉你下一个字出现的概率。</li>
+    <li><strong>参数多但算力零。</strong>20.5B 听着吓人，但它只是「书页多」，不是「每道题要算 205 亿次」。翻页很便宜，真正费算力的是那 35B 主干。</li>
+    <li><strong>查 16 行是买保险。</strong>1000 万行不可能给每个词组留唯一一张卡片，不同词组会挤到同一行；派 16 个用不同规则的索引员分头查，再筛一遍，出错概率就很低。</li>
+  </ol>
+  <div class="verdict">
+    <h4>一句话记住</h4>
+    <p><strong>35B 负责思考，20.5B 负责记忆，中间用「查表」而不是「计算」连接。</strong>这也是为什么这么大的表能塞进 32 GB 内存的 Mac——它大部分时间静静躺在内存里，用到哪页翻哪页。后面九章就是把这张图的每个细节展开、并给出证据与边界。</p>
+  </div>
+</section>
+
+<section id="s02" data-nav="摘要">
+  <h2><span class="num">02</span>摘要</h2>
+  <p class="sub">先给结论：这不是一台更大的模型，而是一台把「记忆」和「计算」分开的模型。</p>
+  <div class="grid3">
+    <div class="card"><div class="stat"><span class="v">35B</span><span class="u">主干参数 · 稀疏 MoE</span></div></div>
+    <div class="card"><div class="stat"><span class="v">3B</span><span class="u">每 token 激活参数</span></div></div>
+    <div class="card amber"><div class="stat"><span class="v">20.5B</span><span class="u" style="color:var(--ink2)">N-gram 查表层 · 只查不算</span></div></div>
+  </div>
+  <p>Qwen4-35B-A3B 最值得看的不是跑分，而是一次成本结构的重写：约 <strong>36% 的静态权重</strong>被放进一张不参与矩阵乘的 N-gram 嵌入表，主干只负责「算」，这张表只负责「取」。对本地部署而言，紧约束从显存变成了「显存 + 主机内存 + SSD」的三层调度。</p>
+  <ol>
+    <li><strong>表的形状是可以精确复原的。</strong>配置里 <code>ngram_vocab_size_base = 10,000,000</code>、<code>ple_embed_dim = 2048</code>，相乘就是 <code>10M × 2048 = 20.48B</code> 参数；GGUF 实测表文件 BF16 为 40.96 GB，与这个乘积完全对上。</li>
+    <li><strong>它不是传统 n-gram 语言模型的概率表。</strong>这张表存的是「n-gram → 向量」，用确定性哈希把二元组、三元组映射到行号，查表时间复杂度 O(1)，不需要枚举 1000 万词表的组合爆炸。</li>
+    <li><strong>每个 token 只读 16 行。</strong>8 个哈希头编码 bigram，8 个编码 trigram；16 个向量合并后经门控与短卷积注入残差流。参数多、算力少，是它与 MoE 一脉相承的设计哲学。</li>
+    <li><strong>放在第 2 层不是随手选的。</strong>哈希地址只依赖 token id，不依赖 GPU 算出的隐藏状态，所以侧流可以提前预取；浅层注入则让固定搭配在浅层就形成表示，把深层留给真正的组合推理。</li>
+    <li><strong>工程收益是真实的，但不是免费的。</strong>vLLM 把表放进固定主机内存，配合只有 10 层保留 KV 的 NVFP4 缓存，让 1M 上下文装进单卡；代价是主机内存、NUMA 拓扑与多副本预算都得重新算。</li>
+    <li><strong>证据边界要承认。</strong>官方没有公布 PLE 的消融实验，「20.5B 表带来多少分数」无法从公开数据隔离；3B / 3.8B 两种激活口径也没有统一说明。</li>
+  </ol>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>Qwen4-35B-A3B 的核心不是把模型做大，而是引入「条件记忆」这条与条件计算平行的稀疏轴：MoE 让动态计算变少，PLE 让静态知识不必重算。理解这一点，才能理解它为什么敢把 20.5B 参数挂在层 2 上。</p>
+  </div>
+</section>
+
+<section id="s03" data-nav="参数账本">
+  <h2><span class="num">03</span>参数账本</h2>
+  <p class="sub">35B、3B、20.5B、57B 这四个数字分别指什么。</p>
+  <p>名字里的 35B 是主干参数，A3B 指单 token 激活约 30 亿；模型卡写 3B，Hugging Face 发布博客写约 3.8B，两个口径没有统一说明。真正决定「机器够不够」的是权重体积：主干、查表层、MTP 草稿头要分别计入。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 320" role="img" aria-label="横向条形图：Qwen4-35B-A3B 的参数按部件拆解，路由专家 32.21B 与 PLE 表 20.50B 占绝大部分">
+        <text x="198" y="66" text-anchor="end" font-size="13" fill="#16181D">路由专家</text>
+        <rect x="210" y="52" width="620" height="18" rx="3" fill="#2F6FB0"/>
+        <text x="838" y="66" text-anchor="start" font-size="12" fill="#4A505A">32.21B</text>
+        <text x="198" y="96" text-anchor="end" font-size="13" fill="#16181D">PLE n-gram 表</text>
+        <rect x="210" y="82" width="395" height="18" rx="3" fill="#B45309"/>
+        <text x="613" y="96" text-anchor="start" font-size="12" fill="#4A505A">20.50B</text>
+        <text x="198" y="126" text-anchor="end" font-size="13" fill="#16181D">GDN ×30 层</text>
+        <rect x="210" y="112" width="19" height="18" rx="3" fill="#0F766E"/>
+        <text x="237" y="126" text-anchor="start" font-size="12" fill="#4A505A">1.01B</text>
+        <text x="198" y="156" text-anchor="end" font-size="13" fill="#16181D">MTP 草稿头</text>
+        <rect x="210" y="142" width="17" height="18" rx="3" fill="#6D3FB5"/>
+        <text x="235" y="156" text-anchor="start" font-size="12" fill="#4A505A">0.86B</text>
+        <text x="198" y="186" text-anchor="end" font-size="13" fill="#16181D">lm_head</text>
+        <rect x="210" y="172" width="10" height="18" rx="3" fill="#2F6FB0"/>
+        <text x="228" y="186" text-anchor="start" font-size="12" fill="#4A505A">0.51B</text>
+        <text x="198" y="216" text-anchor="end" font-size="13" fill="#16181D">词嵌入</text>
+        <rect x="210" y="202" width="10" height="18" rx="3" fill="#2F6FB0"/>
+        <text x="228" y="216" text-anchor="start" font-size="12" fill="#4A505A">0.51B</text>
+        <text x="198" y="246" text-anchor="end" font-size="13" fill="#16181D">视觉编码器</text>
+        <rect x="210" y="232" width="9" height="18" rx="3" fill="#0F766E"/>
+        <text x="227" y="246" text-anchor="start" font-size="12" fill="#4A505A">0.45B</text>
+        <text x="198" y="276" text-anchor="end" font-size="13" fill="#16181D">其他</text>
+        <rect x="210" y="262" width="12" height="18" rx="3" fill="#6D3FB5"/>
+        <text x="230" y="276" text-anchor="start" font-size="12" fill="#4A505A">0.63B</text>
+        <text x="210" y="304" text-anchor="start" font-size="11" fill="#4A505A">条形长度按参数量线性映射；最大值 32.21B 对应 620px。「其他」含超连接 0.34B 与稀疏注意力 0.29B。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 4 · 参数构成。</b>路由专家与 PLE 表合计约 93% 的权重，但后者不参与矩阵乘。来源：<span class="src">AI 博士万戈逐张量实测 safetensors，2026 [二手·实测]；Qwen4-35B-A3B 模型卡，2026 [一手]</span></figcaption>
+  </figure>
+  <div class="tw"><table>
+    <caption>表 1 · 四个关键口径</caption>
+    <thead><tr><th>口径</th><th>数值</th><th>含义</th><th>证据</th></tr></thead>
+    <tbody>
+      <tr><td>主干参数</td><td class="num">35B</td><td>Transformer 主干 + MoE 专家，参与每 token 路由</td><td>模型卡 [一手]</td></tr>
+      <tr><td>激活参数</td><td class="num">3B / 3.8B</td><td>模型卡与发布博客口径不一；逐项累加核心矩阵乘约 2.80B，含 lm_head 约 3.31B</td><td>模型卡 / 博客 [一手]；逐项累加 [二手·建模]</td></tr>
+      <tr><td>N-gram 表</td><td class="num">20.5B</td><td>10M 行 × 2048 维，无矩阵乘的静态查找表</td><td>config / GGUF [二手·实测]</td></tr>
+      <tr><td>完整权重</td><td class="num">≈57B</td><td>主干 + PLE + MTP（MTP 复用的嵌入与输出层被重复计入）</td><td>HF 页面 / safetensors [二手·实测]</td></tr>
+    </tbody>
+  </table></div>
+  <p>这里最容易被误读的是「激活 3B」：它描述的是单 token 参与矩阵乘的规模，不是需要加载的权重。MoE 的 256 个专家仍要在权重文件里，只是每个 token 只路由到其中 8 个。</p>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>把 57B 拆成「35B 算 + 20.5B 查 + 2B 猜」，才不会用 dense 模型的经验去估它的资源账。PLE 是最大的单项之一，却几乎不产生算力成本——这个错位是全篇的起点。</p>
+  </div>
+</section>
+
+<section id="s04" data-nav="总体架构">
+  <h2><span class="num">04</span>总体架构</h2>
+  <p class="sub">40 层、4 条残差流、一张挂在层 2 的旁路表，是怎么拼在一起的。</p>
+  <p>文本解码器把同一个四层模式重复 10 次：前 3 层是 Gated DeltaNet（GDN），第 4 层是 Qwen Sparse Attention（QSA），每层后面都接一个 MoE。这个「3:1」节拍决定了长上下文的成本结构。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 340" role="img" aria-label="架构图：10 个重复的 3 层 GDN 加 1 层 QSA 块，下方是 4 条残差流，第 2 层旁挂 PLE 查表注入">
+        <defs>
+          <marker id="arrow3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#4A505A"/>
+          </marker>
+          <marker id="arrow4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#B45309"/>
+          </marker>
+        </defs>
+        <text x="40" y="28" text-anchor="start" font-size="14" fill="#16181D">文本解码器 = 10 × (3 × GDN + 1 × QSA)，每层后接 MoE</text>
+        <rect x="40" y="50" width="200" height="72" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="140" y="78" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">GDN 层</text>
+        <text x="140" y="99" text-anchor="middle" font-size="11" fill="#4A505A">MoE · 256 选 8 + 1</text>
+        <rect x="270" y="50" width="200" height="72" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="370" y="78" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">GDN 层 + PLE</text>
+        <text x="370" y="99" text-anchor="middle" font-size="11" fill="#4A505A">第 2 层：查表注入</text>
+        <rect x="500" y="50" width="200" height="72" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="600" y="78" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">GDN 层</text>
+        <text x="600" y="99" text-anchor="middle" font-size="11" fill="#4A505A">固定大小状态</text>
+        <rect x="730" y="50" width="200" height="72" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="830" y="78" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">QSA 层</text>
+        <text x="830" y="99" text-anchor="middle" font-size="11" fill="#4A505A">10 层保留 NVFP4 KV</text>
+        <line x1="240" y1="86" x2="266" y2="86" stroke="#4A505A" marker-end="url(#arrow3)"/>
+        <line x1="470" y1="86" x2="496" y2="86" stroke="#4A505A" marker-end="url(#arrow3)"/>
+        <line x1="700" y1="86" x2="726" y2="86" stroke="#4A505A" marker-end="url(#arrow3)"/>
+        <line x1="140" y1="122" x2="140" y2="156" stroke="#4A505A" marker-end="url(#arrow3)"/>
+        <line x1="370" y1="122" x2="370" y2="156" stroke="#4A505A" marker-end="url(#arrow3)"/>
+        <line x1="600" y1="122" x2="600" y2="156" stroke="#4A505A" marker-end="url(#arrow3)"/>
+        <line x1="830" y1="122" x2="830" y2="156" stroke="#4A505A" marker-end="url(#arrow3)"/>
+        <rect x="40" y="160" width="880" height="54" rx="6" fill="#F0EAF9" stroke="#6D3FB5"/>
+        <text x="60" y="182" text-anchor="start" font-size="13" font-weight="600" fill="#5A3099">4 条 2048 维残差流</text>
+        <text x="900" y="182" text-anchor="end" font-size="11" fill="#4A505A">秩 256 门控：读时混合，写时按流缩放</text>
+        <text x="60" y="202" text-anchor="start" font-size="11" fill="#4A505A">每个注意力 / MoE 子层前后各一次门控</text>
+        <rect x="40" y="250" width="300" height="64" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="60" y="275" text-anchor="start" font-size="13" font-weight="600" fill="#8F3F06">第 2 层 · PLE 表 20.5B</text>
+        <text x="60" y="295" text-anchor="start" font-size="11" fill="#4A505A">16 行查表 → 门控 → 短卷积 → 4 流</text>
+        <line x1="190" y1="248" x2="190" y2="216" stroke="#B45309" marker-end="url(#arrow4)"/>
+        <rect x="380" y="250" width="540" height="64" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="400" y="275" text-anchor="start" font-size="12" fill="#0A5750">30 层 GDN：压缩为固定状态，不产生逐 token 的 KV</text>
+        <text x="400" y="295" text-anchor="start" font-size="12" fill="#0A5750">10 层 QSA：NVFP4 KV cache，1M 上下文约 8 GiB</text>
+      </svg>
+    </div>
+    <figcaption><b>图 5 · 主干与旁路。</b>PLE 不替换任何主干子层，而是在第 2 层旁挂一条查表支路，把检索到的局部模式写进 4 条残差流。来源：<span class="src">Hugging Face 官方博客 [一手]；vLLM Day-0 博客 [一手]；config 实测 [二手]</span></figcaption>
+  </figure>
+  <div class="tw"><table>
+    <caption>表 2 · 四项设计各自解决什么</caption>
+    <thead><tr><th>设计</th><th>解决的问题</th><th>代价 / 边界</th></tr></thead>
+    <tbody>
+      <tr><td>256 专家 · top-8 + 1 共享</td><td>把参数容量与单 token 算力解耦</td><td>路由、专家权重访问与通信开销不会随激活参数同比下降</td></tr>
+      <tr><td>3:1 混合注意力</td><td>1M 上下文下 KV cache 膨胀</td><td>精确回看只发生在 10 层，状态压缩存在信息遗忘</td></tr>
+      <tr><td>4 路门控残差</td><td>不同尺度的特征分流，避免单一残差流互相干扰</td><td>门控本体约 0.34B，比 10 层稀疏注意力还大</td></tr>
+      <tr><td>第 2 层 PLE</td><td>固定搭配、实体、模板句式在浅层即可取回</td><td>20.5B 静态权重必须能以合适路径访问</td></tr>
+    </tbody>
+  </table></div>
+  <p>QSA 的检索预算也值得记牢：索引器把 token 按 4 个一组，取组平均 key，每查询最多选 512 组，也就是最多 2,048 个 token，外加末尾未满一组的最多 3 个。这个数字是「注意力读取预算」，不是「上下文只保留 2,048 个 token」。</p>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>主干用三种方式省算力（MoE 省计算、GDN+QSA 省缓存、门控残差省串扰），PLE 则换了一个维度：它不省算力，而是把本来要算出来的静态知识改成查出来的。三条省算路线加一条查表路线，才是完整的 Qwen4 架构。</p>
+  </div>
+</section>
+
+<section id="s05" data-nav="表的形状">
+  <h2><span class="num">05</span>表的形状</h2>
+  <p class="sub">先把它是什么说清楚：这不是概率表，是一张 n-gram 到向量的静态查找表。</p>
+  <p>传统 n-gram 语言模型存的是「词串 → 概率」。Qwen4 的 PLE（Per-Layer N-gram Embedding）存的是「词串 → 向量」：训练时把每个 n-gram 对应的表示写进表里，推理时按 token 组合定位行号、取出向量，再交给主干融合。它不参与注意力，也不做矩阵乘。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 310" role="img" aria-label="PLE 表结构示意：两个配置字段相乘得到 1000 万行乘 2048 维的查找表，对应 BF16 40.96GB、FP8 20.5GB、IQ4 11.52GB 三档存储">
+        <text x="40" y="28" text-anchor="start" font-size="14" fill="#16181D">一张 10,000,000 行 × 2,048 维的静态查找表</text>
+        <rect x="40" y="60" width="210" height="48" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="145" y="89" text-anchor="middle" font-size="12" fill="#1F5288">ngram_vocab_size_base</text>
+        <rect x="40" y="125" width="210" height="48" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="145" y="154" text-anchor="middle" font-size="12" fill="#1F5288">ple_embed_dim = 2048</text>
+        <line x1="252" y1="84" x2="304" y2="104" stroke="#4A505A"/>
+        <line x1="252" y1="149" x2="304" y2="146" stroke="#4A505A"/>
+        <rect x="310" y="50" width="260" height="180" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <rect x="322" y="64" width="236" height="12" fill="#EBD9BF"/>
+        <rect x="322" y="83" width="236" height="12" fill="#EBD9BF"/>
+        <rect x="322" y="102" width="236" height="12" fill="#EBD9BF"/>
+        <rect x="322" y="121" width="236" height="12" fill="#EBD9BF"/>
+        <rect x="322" y="140" width="236" height="12" fill="#EBD9BF"/>
+        <rect x="322" y="159" width="236" height="12" fill="#EBD9BF"/>
+        <rect x="322" y="178" width="236" height="12" fill="#EBD9BF"/>
+        <rect x="322" y="197" width="236" height="12" fill="#EBD9BF"/>
+        <line x1="572" y1="140" x2="616" y2="140" stroke="#B45309"/>
+        <rect x="620" y="60" width="300" height="40" rx="5" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="636" y="85" text-anchor="start" font-size="12" fill="#0A5750">BF16 · 40.96 GB</text>
+        <rect x="620" y="110" width="300" height="40" rx="5" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="636" y="135" text-anchor="start" font-size="12" fill="#0A5750">FP8 · 20.5 GB</text>
+        <rect x="620" y="160" width="300" height="40" rx="5" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="636" y="185" text-anchor="start" font-size="12" fill="#0A5750">IQ4_NL · 11.52 GB</text>
+        <text x="40" y="276" text-anchor="start" font-size="14" font-weight="600" fill="#8F3F06">10,000,000 行 × 2,048 维 = 20,480,000,000 参数 ≈ 20.5B</text>
+      </svg>
+    </div>
+    <figcaption><b>图 6 · 表的形状与三档存储。</b>参数量由两个配置字段直接相乘得到；换表精度就能在质量与内存之间滑档，这是 dense 模型没有的自由度。来源：<span class="src">config.json 与 GGUF 文件头实测，2026 [二手·实测]；vLLM 官方配方 [一手]</span></figcaption>
+  </figure>
+  <p>组合爆炸是这类表必须回答的问题：1000 万基词的 bigram 有 10<sup>14</sup> 种可能，trigram 更是 10<sup>21</sup> 量级，不可能逐项建行。PLE 沿用 Engram 一系的解决办法——<strong>确定性多头哈希</strong>：对每个 n-gram 用若干独立哈希函数映射到表内行号，取回对应向量。冲突概率被分散到多个头，再交给门控过滤。</p>
+  <div class="tw"><table>
+    <caption>表 3 · 从配置与模型文件里读到的字段</caption>
+    <thead><tr><th>字段 / 对象</th><th>值</th><th>说明</th><th>证据强度</th></tr></thead>
+    <tbody>
+      <tr><td><code>ngram_vocab_size_base</code></td><td class="num">10,000,000</td><td>表的基础行数</td><td>config 实测 [二手]</td></tr>
+      <tr><td><code>ple_embed_dim</code></td><td class="num">2,048</td><td>每行维度，与主干隐藏宽度一致</td><td>config 实测 [二手]</td></tr>
+      <tr><td>ngram_size</td><td class="num">3</td><td>最大 n-gram 阶数，即用到三元组</td><td>GGUF 元数据 [二手]</td></tr>
+      <tr><td>每阶哈希头数</td><td class="num">8</td><td><code>head_offsets</code> 共 16 项 = 8 bigram + 8 trigram</td><td>GGUF 元数据 [二手]</td></tr>
+      <tr><td>卷积核大小</td><td class="num">4</td><td>查表结果写回前的短卷积</td><td>config 实测 [二手]</td></tr>
+      <tr><td>表所在层</td><td class="num">2</td><td>GGUF 中位于 <code>blk.1</code>，差 1 是 1-based 转 0-based</td><td>HF 博客 [一手] / GGUF [二手]</td></tr>
+      <tr><td>GGUF 张量</td><td>per_layer_token_embd.weight</td><td>形状 [128, 160,003,584]，128 个分片存储</td><td>GGUF 实测 [二手]</td></tr>
+    </tbody>
+  </table></div>
+  <div class="callout">口径提醒：<code>10M × 2048 = 20.48B</code> 是表的参数量；模型卡把它记作「20B N-gram embedding」，GGUF 文件头按 BF16 存为 40.96 GB，vLLM 的 FP8 检查点把表单独列为 20.5 GB。三者是同一张表的不同计量方式。</div>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>把「N-gram 表」理解成一本 1000 万行、每行 2048 维的词典，就抓住了要点：它的容量来自行数，不来自算力。哈希解决的是「怎么在组合爆炸里定位一行」，门控解决的是「查错了怎么办」。</p>
+  </div>
+</section>
+
+<section id="s06" data-nav="查表路径">
+  <h2><span class="num">06</span>查表路径</h2>
+  <p class="sub">16 行向量如何变成一个可写回残差流的信号。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 360" role="img" aria-label="查表流程图：bigram 与 trigram 各用 8 个哈希头查表，共 16 行合并后经门控和短卷积写回 4 条残差流">
+        <text x="40" y="28" text-anchor="start" font-size="14" fill="#16181D">每个 token 的 16 次查表与一次注入</text>
+        <rect x="40" y="55" width="230" height="56" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="155" y="78" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">bigram (t−1, t)</text>
+        <text x="155" y="96" text-anchor="middle" font-size="11" fill="#4A505A">8 个哈希头 → 8 行</text>
+        <rect x="40" y="135" width="230" height="56" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="155" y="158" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">trigram (t−2, t−1, t)</text>
+        <text x="155" y="176" text-anchor="middle" font-size="11" fill="#4A505A">8 个哈希头 → 8 行</text>
+        <line x1="272" y1="83" x2="306" y2="108" stroke="#4A505A"/>
+        <line x1="272" y1="163" x2="306" y2="132" stroke="#4A505A"/>
+        <rect x="310" y="80" width="180" height="90" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="400" y="110" text-anchor="middle" font-size="14" font-weight="600" fill="#8F3F06">PLE 表</text>
+        <text x="400" y="132" text-anchor="middle" font-size="11" fill="#4A505A">16 次 O(1) 查表</text>
+        <text x="400" y="152" text-anchor="middle" font-size="11" fill="#4A505A">16 × 2048 维</text>
+        <line x1="492" y1="125" x2="546" y2="125" stroke="#4A505A"/>
+        <rect x="550" y="90" width="150" height="70" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="625" y="118" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">合并 16 行</text>
+        <text x="625" y="138" text-anchor="middle" font-size="11" fill="#4A505A">得到 1 个记忆向量</text>
+        <line x1="702" y1="125" x2="746" y2="125" stroke="#4A505A"/>
+        <rect x="750" y="80" width="170" height="90" rx="6" fill="#F0EAF9" stroke="#6D3FB5"/>
+        <text x="835" y="108" text-anchor="middle" font-size="13" font-weight="600" fill="#5A3099">门控 + 短卷积</text>
+        <text x="835" y="130" text-anchor="middle" font-size="11" fill="#4A505A">核大小 4</text>
+        <text x="835" y="150" text-anchor="middle" font-size="11" fill="#4A505A">按流缩放写回 4 路</text>
+        <rect x="40" y="225" width="880" height="110" rx="6" fill="#FFFFFF" stroke="#E3DFD6"/>
+        <text x="60" y="252" text-anchor="start" font-size="12" fill="#16181D">① 多头哈希：同一 n-gram 用 8 个独立哈希头映射到 8 行；单头碰撞只污染 1/8，8 头全撞概率极低。</text>
+        <text x="60" y="278" text-anchor="start" font-size="12" fill="#16181D">② 门控：当前隐状态作 Query、检索记忆作 Key / Value，缩放点积得标量，与上下文矛盾时抑制噪声 [谱系]。</text>
+        <text x="60" y="304" text-anchor="start" font-size="12" fill="#16181D">③ 短卷积：平滑相邻 token 的离散记忆并注入非线性，最后按流缩放写回 4 条残差流。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 7 · 16 行到一次注入。</b>官方博客确认了「16 行 → 合并 → 门控 → 短卷积 → 残差流」的主路径；门控内部细节来自同源的 Engram 设计 [谱系]，Qwen 未公开到同等颗粒度。来源：<span class="src">Hugging Face 官方博客 [一手]；DeepSeek Engram 论文解读 [一手论文]；config [二手]</span></figcaption>
+  </figure>
+  <p>把路径拆开看，每一步都在解决一个具体的失效模式：</p>
+  <ol>
+    <li><strong>取后缀而非全文。</strong>查的是以当前 token 结尾的 2-gram 和 3-gram，窗口随生成逐步滑动，每一步都独立查表，不改变自回归粒度。</li>
+    <li><strong>用多个哈希头对抗冲突。</strong>如果只有一个头，一次碰撞就污染整条记忆向量；8 个头意味着冲突只影响八分之一，且全部撞上的概率随表长指数下降。</li>
+    <li><strong>用门控判断这条记忆能不能用。</strong>查表结果是无条件先验，只看词串不看语境；门控用当前层的隐状态与它算匹配度，避免「表里有这个词组，但在这里语义不对」时硬塞进去。</li>
+    <li><strong>用短卷积把离散信号变平滑。</strong>相邻位置查出的向量可能在特征空间里各自为战，直接写回会形成锯齿状信号；核大小 4 的因果卷积把邻近模式揉在一起。</li>
+  </ol>
+  <p>从数据搬运看，这条路径也确实便宜：16 行 × 2048 维在 FP8 表下约 32 KB/token [建模]，按 vLLM 公布的 514 token/s 单请求速度折算约 16 MB/s 的顺序带宽，远低于 PCIe 能力。真正的挑战是 16 次随机点查的<strong>延迟</strong>而不是吞吐，所以必须用预取和重叠来掩盖。</p>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>PLE 的巧思不在「查表」这个动作本身，而在三层保险：多头哈希降低冲突、门控过滤错配、短卷积平滑离散。少了任何一层，20.5B 的静态记忆都会从资产变成噪声源。</p>
+  </div>
+</section>
+
+<section id="s07" data-nav="为何在第 2 层">
+  <h2><span class="num">07</span>为何在第 2 层</h2>
+  <p class="sub">一个系统理由，一个模型理由，指向同一个位置。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 340" role="img" aria-label="第 2 层的双重动机：左侧是层位置示意，右侧是 GPU 计算与侧流预取的时间重叠">
+        <text x="40" y="28" text-anchor="start" font-size="14" fill="#16181D">第 2 层的双重动机：可预取 + 浅层注入</text>
+        <rect x="40" y="55" width="200" height="50" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="140" y="86" text-anchor="middle" font-size="12" fill="#1F5288">Layer 1 · GDN + MoE</text>
+        <rect x="40" y="120" width="200" height="50" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="140" y="151" text-anchor="middle" font-size="12" font-weight="600" fill="#8F3F06">Layer 2 · PLE 注入</text>
+        <rect x="40" y="185" width="200" height="50" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="140" y="216" text-anchor="middle" font-size="12" fill="#1F5288">Layer 3 · GDN + MoE</text>
+        <text x="300" y="55" text-anchor="start" font-size="12" font-weight="600" fill="#16181D">GPU 计算</text>
+        <rect x="400" y="42" width="200" height="28" rx="4" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="500" y="61" text-anchor="middle" font-size="11" fill="#1F5288">Layer 1 计算</text>
+        <rect x="610" y="42" width="180" height="28" rx="4" fill="#F0EAF9" stroke="#6D3FB5"/>
+        <text x="700" y="61" text-anchor="middle" font-size="11" fill="#5A3099">Layer 2 等表</text>
+        <text x="300" y="115" text-anchor="start" font-size="12" font-weight="600" fill="#16181D">侧流预取</text>
+        <rect x="400" y="102" width="200" height="28" rx="4" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="500" y="121" text-anchor="middle" font-size="11" fill="#0A5750">哈希地址 ← token id</text>
+        <rect x="610" y="102" width="180" height="28" rx="4" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="700" y="121" text-anchor="middle" font-size="11" fill="#8F3F06">PCIe 搬 16 行</text>
+        <text x="400" y="160" text-anchor="start" font-size="11" fill="#4A505A">两段时间重叠，预取延迟被 Layer 1 的计算掩盖；vLLM 在 NVIDIA 上用 side stream 做这件事。</text>
+        <rect x="40" y="255" width="440" height="62" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="60" y="278" text-anchor="start" font-size="12" font-weight="600" fill="#0A5750">动机 A · 地址可提前算</text>
+        <text x="60" y="298" text-anchor="start" font-size="11" fill="#4A505A">哈希只依赖 token id，不依赖隐藏状态</text>
+        <rect x="500" y="255" width="420" height="62" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="520" y="278" text-anchor="start" font-size="12" font-weight="600" fill="#8F3F06">动机 B · 浅层给深层减负</text>
+        <text x="520" y="298" text-anchor="start" font-size="11" fill="#4A505A">固定搭配在浅层成形，深层留给组合推理</text>
+      </svg>
+    </div>
+    <figcaption><b>图 8 · 层位置的双重动机。</b>系统侧：地址可提前算，才有时间重叠；模型侧：浅层注入把模式识别前移。来源：<span class="src">vLLM Day-0 博客 [一手]；DeepSeek Engram 论文 [一手论文]；Hugging Face 博客 [一手]</span></figcaption>
+  </figure>
+  <p><strong>系统理由：给异步预取留出缓冲区。</strong>哈希地址只取决于输入的 token 序列，不依赖 GPU 算出的隐藏状态。这意味着 CPU 可以提前算出要取哪些行，在 GPU 还在算前一层时把数据经 PCIe 搬过来。若把查表放在第 0 层，取数和计算就会串行，传输延迟无处藏身。vLLM 的实现正是把表放在固定主机内存中，在 N-gram 层之前的层运行时用侧流收集所需的行。</p>
+  <p><strong>模型理由：别用深层去识别浅层模式。</strong>Engram 论文用 LogitLens 追踪发现，模型要花到第 6 层才收敛出「Diana, Princess of Wales」这类固定实体的表示——命名实体、习语、模板句式本来是静态的，却消耗了本该用于组合推理的有效深度。论文用 CKA 分析给出更直观的结论：加了 Engram 之后，第 5 层的表示在功能上相当于纯 MoE 基线的第 12 层。Qwen 在 3.8-Flash-Next 技术报告里明确把 Engram 与 Gemma 3n 的 Per-Layer Embedding 列为灵感来源。</p>
+  <div class="tw"><table>
+    <caption>表 4 · 与同源设计的分野</caption>
+    <thead><tr><th>维度</th><th>Qwen4 PLE</th><th>DeepSeek Engram</th><th>Gemma 3n PLE</th></tr></thead>
+    <tbody>
+      <tr><td>注入位置</td><td>第 2 层，单层</td><td>27B 配置在第 2、15 层两层</td><td>逐层嵌入的早期实践</td></tr>
+      <tr><td>表规模</td><td class="num">20.5B（本模型）</td><td class="num">18.5B（40B 配置）</td><td>按模型规模配置</td></tr>
+      <tr><td>残差集成</td><td>4 路门控残差按流缩放写回</td><td>多分支共享表与 V 投影、各自独立 K 投影</td><td>逐层注入</td></tr>
+      <tr><td>公开消融</td><td>未见 PLE 单独消融</td><td>等参数等 FLOPs 对照，知识 / 推理 / 代码多项提升</td><td>见原论文</td></tr>
+    </tbody>
+  </table></div>
+  <p>Engram 论文还给出一条有参考价值的分配律：在总参数与 FLOPs 固定时，把约 20%–25% 的稀疏参数预算从 MoE 专家转给嵌入表，验证损失更低。Qwen4 的表占总权重约 36%，口径不同（含主干的占比 vs 稀疏预算占比），不能直接套用，但方向一致。</p>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>第 2 层是系统与模型两条约束的交点：太浅则预取来不及，太深则静态知识的好处被前面的计算吃掉了。Qwen 选择单表单层，比 Engram 的两层方案更精简，代价是缺少可对照的分层消融证据。</p>
+  </div>
+</section>
+
+<section id="s08" data-nav="长上下文">
+  <h2><span class="num">08</span>长上下文</h2>
+  <p class="sub">1M 上下文不是靠硬扛，是靠让四分之三的层不存 KV。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 230" role="img" aria-label="横向条形图：1M 上下文下 Qwen4 混合注意力 NVFP4 缓存约 8 GiB，假想 40 层 BF16 全注意力约 80 GiB">
+        <text x="288" y="86" text-anchor="end" font-size="12" fill="#16181D">Qwen4 混合注意力（NVFP4）</text>
+        <rect x="310" y="60" width="56" height="32" rx="3" fill="#2E7D32"/>
+        <text x="374" y="82" text-anchor="start" font-size="12" fill="#4A505A">8 GiB</text>
+        <text x="288" y="146" text-anchor="end" font-size="12" fill="#16181D">假想 40 层 BF16 全注意力</text>
+        <rect x="310" y="120" width="560" height="32" rx="3" fill="#B3261E"/>
+        <text x="878" y="142" text-anchor="start" font-size="12" fill="#4A505A">80 GiB</text>
+        <text x="310" y="190" text-anchor="start" font-size="11" fill="#4A505A">两行共用 0–80 GiB 横轴。80 GiB 是等长度全注意力的假想对照，不是另一套引擎的实测值。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 9 · KV 缓存的量级差。</b>8 GiB 指缓存本身，不等于整机显存；它来自「只有 10 层存 KV」与「NVFP4 精度」两件事叠加。来源：<span class="src">vLLM Day-0 博客 [一手]；vLLM 官方配方 [一手]</span></figcaption>
+  </figure>
+  <p>40 层里有 30 层是 Gated DeltaNet：每读一个 token 就把历史压缩更新进固定大小的循环状态，不产生随序列长度增长的 K、V。剩下 10 层 QSA 仍然保留 KV，但只存这 10 层，且按训练时约定的 NVFP4 格式存放——vLLM 给出的数字是体积约为 BF16 的 1/3.6。</p>
+  <div class="tw"><table>
+    <caption>表 5 · 三种注意力路径的成本</caption>
+    <thead><tr><th>路径</th><th>历史如何保存</th><th>1M 上下文成本</th><th>擅长</th></tr></thead>
+    <tbody>
+      <tr><td>全注意力</td><td>逐 token 保留完整 K / V</td><td>假想 40 层 BF16 约 80 GiB</td><td>任意位置的精确回看</td></tr>
+      <tr><td>Gated DeltaNet ×30</td><td>固定大小循环状态，门控写入</td><td>不随上下文增长</td><td>局部与中距离依赖，低成本流式处理</td></tr>
+      <tr><td>QSA ×10</td><td>NVFP4 KV + 4-token 分组索引</td><td>约 8 GiB（全模型合计）</td><td>从任意位置精确取回少量关键 token</td></tr>
+    </tbody>
+  </table></div>
+  <p>QSA 的工作方式是两级检索：索引器（4 个查询头、1 个键头）以 4 个 token 为块给上下文打分，每个查询取前 512 个块共 2,048 个 token，外加当前未完成块；随后 16 个查询头、2 个 KV 头、头维 256 的注意力层只对选中的 token 做精读。这解释了为什么「2,048」是读取预算而不是存储上限。</p>
+  <div class="callout">验收时别把「启动成功」当成「1M 已启用」：vLLM 的 <code>--max-model-len auto</code> 在缓存不足时会下调长度并写进启动日志。模型长度上限同时约束输入与输出，要预留回答空间。</div>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>1M 上下文的落地靠的是「分层记忆」：30 层记摘要、10 层记细节、2 层查局部模式。PLE 与 GDN/QSA 在功能上是互补的——前者管两三个 token 的固定搭配，后两者管长距离信息。</p>
+  </div>
+</section>
+
+<section id="s09" data-nav="部署账本">
+  <h2><span class="num">09</span>部署账本</h2>
+  <p class="sub">表放哪里，决定了这台机器能不能跑。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 340" role="img" aria-label="三层存储示意：GPU 放 FP8 权重与 KV 缓存，主机内存放 PLE 表并侧流预取，SSD 放可懒加载的量化表文件">
+        <text x="40" y="28" text-anchor="start" font-size="14" fill="#16181D">三层存储：GPU / 主机内存 / SSD</text>
+        <rect x="40" y="50" width="880" height="70" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="60" y="78" text-anchor="start" font-size="13" font-weight="600" fill="#1F5288">GPU 显存</text>
+        <text x="60" y="100" text-anchor="start" font-size="11" fill="#4A505A">FP8 权重 39.7 GB + 1M 上下文 KV 缓存约 8 GiB</text>
+        <text x="900" y="78" text-anchor="end" font-size="11" fill="#4A505A">约 45 GiB 账面起点，未计运行时开销</text>
+        <line x1="480" y1="122" x2="480" y2="156" stroke="#B45309"/>
+        <rect x="40" y="160" width="880" height="70" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="60" y="188" text-anchor="start" font-size="13" font-weight="600" fill="#8F3F06">主机内存（页锁定）</text>
+        <text x="60" y="210" text-anchor="start" font-size="11" fill="#4A505A">PLE 表：FP8 20.5 GB / BF16 41 GB；每 token 取 16 行，侧流预取</text>
+        <text x="900" y="188" text-anchor="end" font-size="11" fill="#4A505A">每独立副本一份</text>
+        <line x1="480" y1="232" x2="480" y2="266" stroke="#0F766E"/>
+        <rect x="40" y="270" width="880" height="60" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="60" y="296" text-anchor="start" font-size="13" font-weight="600" fill="#0A5750">SSD（llama.cpp 懒加载）</text>
+        <text x="60" y="316" text-anchor="start" font-size="11" fill="#4A505A">Q4_K_M：磁盘 36.0 GB / 常驻 21.9 GB；表可单独换精度</text>
+      </svg>
+    </div>
+    <figcaption><b>图 10 · 三笔账分开算。</b>权重、缓存、查表层不再共用同一块显存预算，这是 24 GB 卡与 32 GB Mac 能跑 57B 模型的原因。来源：<span class="src">vLLM 官方配方 [一手]；ggml-org / unsloth GGUF 文件实测 [二手]；A5IDC 工程分析 [二手]</span></figcaption>
+  </figure>
+  <p>vLLM 的做法是把 PLE 表留在页锁定主机内存里，在 N-gram 层之前的层运行时用侧流收集所需行；FP8 检查点表 20.5 GB，BF16 表 41 GB。本地路线更激进：llama.cpp 可以 <code>-ot per_layer_token_embd=CPU</code> 配合 <code>--load-mode mmap --lazy-mode on</code>，用到哪行读哪行。</p>
+  <div class="tw"><table>
+    <caption>表 6 · 量化档位的磁盘与常驻内存（GGUF）</caption>
+    <thead><tr><th>档位</th><th class="num">磁盘</th><th class="num">常驻内存</th><th>适配</th></tr></thead>
+    <tbody>
+      <tr><td>Q4_K_M</td><td class="num">36.0 GB</td><td class="num">21.9 GB</td><td>32 GB Mac 稳妥</td></tr>
+      <tr><td>Q6_K</td><td class="num">51.0 GB</td><td class="num">29.2 GB</td><td>48 GB Mac</td></tr>
+      <tr><td>Q8_0</td><td class="num">59.4 GB</td><td class="num">37.6 GB</td><td>64 GB Mac</td></tr>
+    </tbody>
+  </table></div>
+  <p>SSD 路线的值得算一笔 IO 账：IQ4_NL 表每行约 1,152 字节，16 行约 18 KB/token [建模]，按 130 token/s 折算仅约 2.4 MB/s。家用 NVMe 的随机读能力远高于此，代价主要落在冷启动与头几个 token 的页缓存爬坡。</p>
+  <div class="tw"><table>
+    <caption>表 7 · vLLM 在单张 B300 上的公开性能</caption>
+    <thead><tr><th>并发</th><th class="num">每请求输出 token/s</th><th class="num">P50 TPOT</th><th class="num">P50 TTFT</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td class="num">514</td><td class="num">1 ms</td><td class="num">46 ms</td></tr>
+      <tr><td>4</td><td class="num">336</td><td class="num">2.8 ms</td><td class="num">62 ms</td></tr>
+    </tbody>
+  </table></div>
+  <p class="src">测试条件：FP8 检查点、SPEED-Bench 定性提示词、temperature 1.0 / top-p 0.95 / top-k 20、MTP 每步提议 3 个 token。不是百万 token 冷输入的速度。</p>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>PLE 把「显存不够」改写成「内存和磁盘怎么分层」。单实例可以多请求共享一张表，但多副本要按副本数重算表内存；NUMA 拓扑与页锁定路径比「插更多内存条」更影响尾延迟。</p>
+  </div>
+</section>
+
+<section id="s10" data-nav="证据与边界">
+  <h2><span class="num">10</span>证据与边界</h2>
+  <p class="sub">哪些结论站得住，哪些还不能下。</p>
+  <p>官方基准来自模型卡中的对比图，Qwen4-35B-A3B 的定位是「以小博大」：在智能体与专业任务上接近甚至超过体量更大的 Qwen3.8-Flash-Next，但在更高难度的代码与综合推理上仍有明显差距。</p>
+  <div class="tw"><table>
+    <caption>表 8 · 官方公布的基准对比（分数，越高越好）</caption>
+    <thead><tr><th>基准</th><th class="num">Qwen4-35B-A3B</th><th class="num">Qwen3.8-Flash-Next</th><th>结论</th></tr></thead>
+    <tbody>
+      <tr><td>DeepSWE v1.1</td><td class="num">61.8</td><td class="num">58.7</td><td>反超</td></tr>
+      <tr><td>NL2Repo</td><td class="num">51.7</td><td class="num">48.1</td><td>反超</td></tr>
+      <tr><td>HealthBench Professional</td><td class="num">47.4</td><td class="num">34.8</td><td>明显领先</td></tr>
+      <tr><td>VideoIndex</td><td class="num">52.9</td><td class="num">51.4</td><td>小幅领先</td></tr>
+      <tr><td>AutomationBench-AA</td><td class="num">57.9</td><td class="num">55.9</td><td>小幅领先</td></tr>
+      <tr><td>GPQA Diamond</td><td class="num">86.9</td><td class="num">91.7</td><td>落后</td></tr>
+      <tr><td>FrontierCode-AA 2.0</td><td class="num">16.1</td><td class="num">27.1</td><td>明显落后</td></tr>
+      <tr><td>TerminalBench 4.1</td><td class="num">21.2</td><td class="num">24.2</td><td>落后</td></tr>
+    </tbody>
+  </table></div>
+  <p class="src">来源：Qwen 团队模型卡基准图，经媒体逐项转录，2026 [二手·厂商自报]。不同推理框架与量化精度下的实际体验仍需按具体硬件复核。</p>
+  <div class="grid2">
+    <div class="card green">
+      <h3>证据支持的部分</h3>
+      <ul>
+        <li>PLE 表结构有 config、GGUF 张量表、文件大小三路交叉印证，不是推测。</li>
+        <li>vLLM 的主机内存布置与 8 GiB KV 缓存有官方部署配方和启动参数支撑。</li>
+        <li>Engram 论文在等参数等 FLOPs 条件下证明「条件记忆」方向有效，知识、推理、代码多项提升。</li>
+        <li>MTP 草稿头在 Apple Silicon M5 上带来约 22% 生成加速（厂商实测）。</li>
+      </ul>
+    </div>
+    <div class="card red">
+      <h3>尚未证明的部分</h3>
+      <ul>
+        <li>没有 PLE 单独消融：「20.5B 表贡献了多少分」无法隔离，同期还有 QSA、门控残差、Muon 等多项改动。</li>
+        <li>激活参数 3B / 3.8B 口径不一；逐项累加得到约 2.80B（含 lm_head 3.31B），与两个官方数字都对不上。</li>
+        <li>1M 上下文的长程检索准确率没有公开的第三方复测；跑分对视觉像素预算等预处理细节敏感。</li>
+        <li>GRPO 微调示例里，训练奖励持续上涨但留出集通过数从 6/12 跌回 3/12，说明「奖励曲线」不能当验收指标。</li>
+      </ul>
+    </div>
+  </div>
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>可以确认的是架构成立、工程可跑、方向有论文背书；不能确认的是 PLE 的独立贡献幅度。把「表很大」直接等同于「能力强」是过度归因——它没有对照实验。</p>
+  </div>
+</section>
+
+<section id="s11" data-nav="判断与落地">
+  <h2><span class="num">11</span>判断与落地</h2>
+  <p class="sub">把架构判断翻译成部署动作，以及不能忽略的验收项。</p>
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 350" role="img" aria-label="选型决策树：先判断是否必须本地部署，再按主机内存与显存分出 FP8 满窗口、GGUF 低比特加表放 SSD、托管 API 三条路径">
+        <text x="40" y="28" text-anchor="start" font-size="14" fill="#16181D">选型决策树</text>
+        <rect x="360" y="45" width="240" height="50" rx="6" fill="#F0EAF9" stroke="#6D3FB5"/>
+        <text x="480" y="76" text-anchor="middle" font-size="13" font-weight="600" fill="#5A3099">必须本地 / 私有化？</text>
+        <path d="M400,95 L400,110 L220,110 L220,133" fill="none" stroke="#E3DFD6"/>
+        <text x="300" y="106" text-anchor="middle" font-size="12" fill="#4A505A">是</text>
+        <path d="M600,95 L600,110 L810,110 L810,133" fill="none" stroke="#E3DFD6"/>
+        <text x="720" y="106" text-anchor="middle" font-size="12" fill="#4A505A">否</text>
+        <rect x="100" y="135" width="240" height="50" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="220" y="166" text-anchor="middle" font-size="12" font-weight="600" fill="#1F5288">看内存与显存</text>
+        <rect x="700" y="135" width="220" height="50" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="810" y="166" text-anchor="middle" font-size="12" font-weight="600" fill="#0A5750">用托管 API</text>
+        <path d="M180,185 L180,205 L165,205 L165,233" fill="none" stroke="#E3DFD6"/>
+        <path d="M280,185 L280,205 L445,205 L445,233" fill="none" stroke="#E3DFD6"/>
+        <rect x="40" y="235" width="250" height="60" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="165" y="260" text-anchor="middle" font-size="11" fill="#0A5750">主机 ≥64 GB · GPU ≥48 GB</text>
+        <text x="165" y="280" text-anchor="middle" font-size="11" fill="#0A5750">FP8 满窗口配方</text>
+        <rect x="320" y="235" width="250" height="60" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="445" y="260" text-anchor="middle" font-size="11" fill="#8F3F06">内存 16–32 GB</text>
+        <text x="445" y="280" text-anchor="middle" font-size="11" fill="#8F3F06">GGUF 低比特 + 表放 SSD</text>
+        <text x="40" y="326" text-anchor="start" font-size="11" fill="#4A505A">验收三件事：最终生效的上下文长度、主机内存峰值、长输入冷首字延迟。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 11 · 三条落地路径。</b>先决定是否值得承担分层存储的复杂度，再按内存与显存选档；部署完成后必须按真实负载复测。来源：<span class="src">基于 vLLM 配方与 GGUF 实测的整理 [建模]</span></figcaption>
+  </figure>
+  <ol class="steps">
+    <li><b>先定部署形态。</b>数据能出本机就优先托管 API；必须私有化才承担 PLE 分层带来的运维复杂度。</li>
+    <li><b>把三笔账分开预算。</b>GPU 侧权重与 KV、主机侧 PLE 表、SSD 侧量化文件分别估算；多副本按副本数乘表内存。</li>
+    <li><b>选表精度而不是只看模型档位。</b>PLE 表可单独换精度，IQ4_NL 约 11.52 GB、Q8_0 约 21.76 GB、BF16 约 40.96 GB。</li>
+    <li><b>按目标上下文验收。</b>核对启动日志里实际生效的窗口，用无前缀命中的长请求测冷首字延迟与主机内存峰值。</li>
+    <li><b>保留多个微调 checkpoint。</b>GRPO 示例里训练奖励上涨而留出集退化，早停与独立验证集比奖励曲线可靠。</li>
+  </ol>
+  <p>说到底，Qwen4-35B-A3B 给出的最大启发不是某个具体分数，而是一条可复用的架构思路：<strong>把静态知识从计算图里搬进可随机访问的查找表，再用门控决定何时相信它</strong>。这套「条件记忆」与 MoE 的「条件计算」互补，很可能成为中小尺寸开放权重模型的常见配置。</p>
+  <div class="verdict">
+    <h4>最终判断</h4>
+    <p>这是观点，不是共识：PLE 代表的方向比它这次的具体实现更值得关注。表的位置、行数、门控与预取路径都可复制；但它的独立贡献尚无消融证据，部署收益也高度依赖推理引擎是否把「查算分离」真正做到位。把它当成一个需要实测验证的架构假设，而不是一条已经证明的定律。</p>
+  </div>
+  <h3>参考来源</h3>
+  <ol class="refs">
+    <li><span class="t">[一手]</span> Qwen Team &amp; Hugging Face. Welcome Qwen 4: Cutting-edge intelligence on-device. 2026-12-04. <a href="https://huggingface.co/blog/qwen4">huggingface.co/blog/qwen4</a></li>
+    <li><span class="t">[一手]</span> Qwen Team. Qwen4-35B-A3B 模型卡与 config.json. 2026. <a href="https://huggingface.co/Qwen/Qwen4-35B-A3B">huggingface.co/Qwen/Qwen4-35B-A3B</a></li>
+    <li><span class="t">[一手]</span> vLLM Team &amp; Inferact. Qwen4-35B-A3B on vLLM: Day-0 Support. 2026-12-04.</li>
+    <li><span class="t">[一手]</span> vLLM Recipes. Qwen/Qwen4-35B-A3B 部署配方与硬件要求. <a href="https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B">recipes.vllm.ai/Qwen/Qwen4-35B-A3B</a></li>
+    <li><span class="t">[一手论文]</span> Cheng, X. et al. Conditional Memory via Scalable Lookup: A New Axis of Sparsity for Large Language Models (Engram). DeepSeek-AI / PKU. 2026.</li>
+    <li><span class="t">[一手]</span> Qwen Team. Qwen3.8-Flash-Next 技术报告（N-gram Embedding 设计来源说明）. 2026.</li>
+    <li><span class="t">[二手·实测]</span> AI 博士万戈. Qwen4-35B-A3B 本地部署与测试：205 亿参数住进 SSD. 2026-12-04. <a href="https://yesmiracle.net/post/20261204-qwen4-35b-a3b-local-deployment-testing">yesmiracle.net</a></li>
+    <li><span class="t">[二手·实测]</span> DigIntoAI. Qwen4-35B-A3B 开源实账拆解. 2026-12-04.</li>
+    <li><span class="t">[二手]</span> A5IDC. vLLM 首日支持 Qwen4-35B-A3B：显存与主机内存预算. 2026-12-04.</li>
+    <li><span class="t">[二手]</span> 腾讯新闻 / Cocoloop / Unite.AI. Qwen4-35B-A3B 发布报道与基准转录. 2026-12-04 至 12-06.</li>
+    <li><span class="t">[建模]</span> 本文的每 token 数据搬运量、SSD IO 速率、激活参数逐项累加与存储账本，均为基于公开数字的推算，已逐处标注，不等同实测。</li>
+  </ol>
+</section>
+
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Qwen4-35B-A3B 架构拆解：N-gram 表为何参数多、算力零</span>
+    <span class="copy">© 2026 军舰</span>
+  </div>
+</footer>
+
+</body>
+</html>
