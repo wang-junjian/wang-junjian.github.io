@@ -1,0 +1,1071 @@
+<!DOCTYPE html>
+<!--
+  ════════════════════════════════════════════════════════════════════════════
+  ai-research-doc · 骨架模板（风格唯一来源）
+  ════════════════════════════════════════════════════════════════════════════
+  用法：不要手抄本文件。用 scripts/build_doc.py 从这里读骨架：
+      python3 scripts/build_doc.py out.html --title "..." --kicker "..." \
+              --lead "..." --date 2026-12-04 --sections ch01.html ch02.html
+  或（不想用脚本时）复制本文件，把 main 里那个「章节占位标记」逐段替换为章节内容。
+  ⚠ 骨架正文里那个占位标记必须恰好出现 1 次 —— 注释里也不要再写它，
+    否则字符串替换会命中多次、成品内容静默翻倍（build_doc.py 会断言拦截）。
+
+  三条铁律：
+    1. 只用本文件已定义的 class，不要自造类名。自造类名 = 风格漂移。
+    2. 只用 :root 里已定义的 CSS 变量取色，SVG 里 fill/stroke 显式写 hex
+       （hex 必须来自 references/html-contract.md 的配色表）。
+    3. 零外部依赖：不引 CDN 字体 / 图标库 / 图表库 / 图片外链。
+       字体走系统栈，图表手写 SVG，位图必须 base64 内嵌。
+  ════════════════════════════════════════════════════════════════════════════
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="以 1.37M 行代码的 hermes-agent 为样本，拆解把智能体当主要作者的九层工程体系：16 份分层 AGENTS.md 的字符预算、25 项单一入口检查、逐单位复杂度棘轮、44 个评测与提示词快照，最终给出三阶段落地顺序与失效边界。">
+<meta name="keywords" content="agent-engineering, 上下文工程, 单一入口检查, 复杂度棘轮, prompt-snapshot, 评测体系">
+<meta name="author" content="军舰">
+<meta name="date" content="2026-12-12">
+<title>把智能体当作者：hermes-agent 的可迁移实践</title>
+<style>
+/* ═══════════════ 1. 设计令牌（唯一取色来源） ═══════════════ */
+:root{
+  /* 纸面与文字三级灰阶 —— 全部 ≥3.0 对比度（纸白底 #FBFAF7） */
+  --paper:#FBFAF7;      /* 页面底色 */
+  --card:#FFFFFF;       /* 卡片底色 */
+  --ink:#16181D;        /* ≈9.9  正文 / 标题 */
+  --ink2:#333941;       /* ≈4.2  导语 / 表头 / 图注强调 */
+  --ink3:#4A505A;       /* ≈3.0  图注 / meta / 来源 / 坐标轴标签 */
+  /* 线条 */
+  --line:#E3DFD6;       /* 常规描边 */
+  --line2:#EFEBE2;      /* 表格斑马纹 / 浅分隔 */
+  /* 语义色：原色只用于色块 / 底纹 / 描边 */
+  --amber:#B45309;  --green:#2E7D32;  --blue:#2F6FB0;
+  --teal:#0F766E;   --purple:#6D3FB5; --red:#B3261E;
+  /* 语义色的「文字版」：凡当文字用一律用 -t，确保小字 ≥3.0 */
+  --amber-t:#8F3F06; --green-t:#1B5820; --blue-t:#1F5288;
+  --teal-t:#0A5750;  --purple-t:#5A3099; --red-t:#8E1C16;
+  /* 语义浅底（airiness 靠浅底纹获得，不靠把字冲淡） */
+  --amberbg:#FBF1E4; --greenbg:#EAF4EA; --bluebg:#E9F1F9;
+  --tealbg:#E6F2F1;  --purplebg:#F0EAF9; --redbg:#FBEAE8;
+  /* 语义浅底的配套描边（= 浅底色压暗一档） */
+  --amberline:#EBD9BF; --greenline:#CFE3CF; --blueline:#CBDCEE;
+  --tealline:#C6DFDC;  --purpleline:#DCCEEF; --redline:#F0CFCB;
+  /* 尺度 */
+  --maxw:1060px; --radius:10px; --gap:24px;
+}
+
+/* ═══════════════ 2. 基础排版 ═══════════════ */
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font:16px/1.75 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",
+       "PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  /* 全局兜底：防止长 token 撑破页面（坑 #12） */
+  overflow-wrap:break-word;
+}
+.wrap{max-width:var(--maxw); margin:0 auto; padding:0 24px}
+h1,h2,h3,h4{line-height:1.35; margin:0 0 .5em; font-weight:650; letter-spacing:-.01em}
+h1{font-size:34px}
+h2{font-size:25px}
+h3{font-size:19px}
+h4{font-size:16px}
+p{margin:0 0 1em}
+a{color:var(--blue-t); text-decoration:none; border-bottom:1px solid var(--line)}
+a:hover{border-bottom-color:var(--blue-t)}
+strong{font-weight:650}
+ul,ol{margin:0 0 1em; padding-left:1.4em}
+li{margin:.3em 0}
+hr{border:0; border-top:1px solid var(--line); margin:32px 0}
+
+/* 行内代码 / 代码块：绝不加 white-space:nowrap（坑 #12） */
+code{
+  font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--line2); padding:1px 5px; border-radius:4px;
+  overflow-wrap:anywhere;
+}
+pre{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:14px 16px; overflow-x:auto; margin:0 0 1em;
+}
+pre code{background:none; padding:0; font-size:13.5px; line-height:1.65}
+
+/* ═══════════════ 3. 页首（hero） ═══════════════ */
+header.hero{padding:64px 0 36px; border-bottom:1px solid var(--line)}
+.kicker{
+  font-size:12.5px; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--amber-t); font-weight:650; margin:0 0 14px;
+}
+header.hero h1{margin:0 0 16px; max-width:22em}
+.lead{font-size:18px; color:var(--ink2); margin:0 0 20px; max-width:44em}
+.meta{font-size:13px; color:var(--ink3); display:flex; flex-wrap:wrap; gap:6px 18px}
+.meta span::before{content:"·"; margin-right:18px; color:var(--line)}
+.meta span:first-child::before{content:none; margin:0}
+
+/* ═══════════════ 4. 粘性目录 ═══════════════ */
+nav{
+  position:sticky; top:0; z-index:20;
+  background:rgba(251,250,247,.92); backdrop-filter:saturate(1.4) blur(8px);
+  border-bottom:1px solid var(--line);
+}
+nav .wrap{display:flex; gap:4px; overflow-x:auto; padding-top:8px; padding-bottom:8px}
+nav a{
+  flex:0 0 auto; font-size:13.5px; color:var(--ink2);
+  padding:5px 10px; border-radius:6px; border:0; white-space:nowrap;
+}
+nav a:hover{background:var(--line2); color:var(--ink)}
+/* 锚点跳转留白：否则标题被粘性导航压住（坑 #15） */
+section{scroll-margin-top:24px}
+
+/* ═══════════════ 5. 章节 ═══════════════ */
+main{padding:8px 0 72px}
+section{padding:60px 0 0}
+section>h2{display:flex; align-items:baseline; gap:12px; margin-bottom:20px}
+section>h2 .num{
+  font-size:13px; font-weight:700; letter-spacing:.06em;
+  color:var(--amber-t); flex:0 0 auto;
+}
+.sub{font-size:14.5px; color:var(--ink3); margin:-10px 0 22px}
+
+/* ═══════════════ 6. 卡片与栅格（子项必须 min-width:0，坑 #10） ═══════════════ */
+.card{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:20px 22px; margin:0 0 var(--gap); min-width:0;
+}
+.card>h3,.card>h4{margin-top:0}
+.card>:last-child{margin-bottom:0}
+.grid2,.grid3{display:grid; gap:var(--gap); margin:0 0 var(--gap)}
+.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid2>*,.grid3>*,.axis>div{min-width:0}
+@media(max-width:860px){ .grid2,.grid3{grid-template-columns:minmax(0,1fr)} }
+
+/* 语义底纹卡片：底色用 *bg，描边用 *line，标题文字用 *-t */
+.card.amber{background:var(--amberbg); border-color:var(--amberline)}
+.card.green{background:var(--greenbg); border-color:var(--greenline)}
+.card.blue{background:var(--bluebg);  border-color:var(--blueline)}
+.card.teal{background:var(--tealbg);  border-color:var(--tealline)}
+.card.purple{background:var(--purplebg); border-color:var(--purpleline)}
+.card.red{background:var(--redbg);   border-color:var(--redline)}
+.card.amber h3,.card.amber h4{color:var(--amber-t)}
+.card.green h3,.card.green h4{color:var(--green-t)}
+.card.blue h3,.card.blue h4{color:var(--blue-t)}
+.card.teal h3,.card.teal h4{color:var(--teal-t)}
+.card.purple h3,.card.purple h4{color:var(--purple-t)}
+.card.red h3,.card.red h4{color:var(--red-t)}
+
+/* 结论框（每章末尾的判断） */
+.verdict{
+  border-left:3px solid var(--amber); background:var(--amberbg);
+  border-radius:0 var(--radius) var(--radius) 0;
+  padding:16px 20px; margin:20px 0 0;
+}
+.verdict h4{color:var(--amber-t); margin:0 0 6px; font-size:15px}
+.verdict p:last-child{margin-bottom:0}
+
+/* 提示框（中性） */
+.callout{
+  border:1px dashed var(--line); border-radius:var(--radius);
+  padding:14px 18px; margin:0 0 var(--gap); color:var(--ink2); font-size:15px;
+}
+.callout>:last-child{margin-bottom:0}
+
+/* ═══════════════ 7. 数据元件 ═══════════════ */
+.stat{display:flex; flex-direction:column; gap:2px; min-width:0}
+.stat .v{font-size:30px; font-weight:700; line-height:1.15; color:var(--ink)}
+.stat .u{font-size:12.5px; color:var(--ink3)}
+.tag,.pill{
+  display:inline-block; font-size:11.5px; font-weight:600; line-height:1;
+  padding:4px 8px; border-radius:999px; margin:0 4px 4px 0;
+  background:var(--line2); color:var(--ink2);
+}
+.tag.amber{background:var(--amberbg); color:var(--amber-t)}
+.tag.green{background:var(--greenbg); color:var(--green-t)}
+.tag.blue{background:var(--bluebg);  color:var(--blue-t)}
+.tag.teal{background:var(--tealbg);  color:var(--teal-t)}
+.tag.purple{background:var(--purplebg); color:var(--purple-t)}
+.tag.red{background:var(--redbg);   color:var(--red-t)}
+
+/* 键值表（紧凑事实列表） */
+.kv{display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:0 0 1em; font-size:15px}
+.kv dt{color:var(--ink3); white-space:nowrap}
+.kv dd{margin:0; min-width:0}
+
+/* 步骤条（上手路径 / 落地顺序） */
+.steps{list-style:none; padding:0; margin:0 0 var(--gap); counter-reset:st}
+.steps>li{
+  position:relative; padding:0 0 18px 38px; margin:0;
+  border-left:1px solid var(--line); counter-increment:st;
+}
+.steps>li:last-child{border-left-color:transparent; padding-bottom:0}
+.steps>li::before{
+  content:counter(st); position:absolute; left:-13px; top:0;
+  width:26px; height:26px; border-radius:50%;
+  background:var(--card); border:1px solid var(--line);
+  color:var(--amber-t); font-size:12.5px; font-weight:700;
+  display:flex; align-items:center; justify-content:center;
+}
+.steps>li>b{display:block; margin-bottom:2px}
+
+/* ═══════════════ 8. 表格 ═══════════════ */
+.tw{overflow-x:auto; margin:0 0 var(--gap)}   /* 表内横向滚动是设计内的 */
+table{width:100%; border-collapse:collapse; font-size:14.5px; background:var(--card)}
+caption{caption-side:top; text-align:left; font-size:13px; color:var(--ink3); padding-bottom:8px}
+th,td{padding:9px 12px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top}
+thead th{
+  font-size:12.5px; letter-spacing:.04em; color:var(--ink2);
+  border-bottom:1.5px solid var(--ink3); white-space:nowrap;
+}
+tbody tr:nth-child(even){background:var(--line2)}
+td.num,th.num{text-align:right; font-variant-numeric:tabular-nums}
+/* 窄屏：表格转块级横向滚动，绝不允许撑破页面（坑 #10 / [C]） */
+@media(max-width:760px){ table{display:block; overflow-x:auto} }
+
+/* ═══════════════ 9. 图表（手写 SVG） ═══════════════ */
+figure{margin:0 0 32px; min-width:0}
+.fig-box{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:16px; overflow-x:auto; min-width:0;
+}
+.fig-box svg{display:block; width:100%; height:auto; min-width:600px}
+figcaption{font-size:13px; color:var(--ink3); margin-top:10px; line-height:1.6}
+figcaption b{color:var(--ink2); font-weight:650}
+/* 位图（仅在无法用 SVG 表达时使用，必须 base64 内嵌） */
+figure img{display:block; max-width:100%; height:auto; border-radius:6px; margin:0 auto}
+
+/* ═══════════════ 10. 来源与页脚 ═══════════════ */
+.src{font-size:13px; color:var(--ink3); margin:6px 0 0}
+.src a{color:var(--ink3); border-bottom-color:var(--line)}
+ol.refs{font-size:13.5px; color:var(--ink2); padding-left:1.6em}
+ol.refs li{margin:.45em 0}
+ol.refs .t{color:var(--ink3)}
+footer{
+  border-top:1px solid var(--line); padding:28px 0 56px;
+  font-size:13px; color:var(--ink3);
+}
+footer .wrap{display:flex; flex-wrap:wrap; gap:8px 24px; justify-content:space-between}
+footer .copy{white-space:nowrap}   /* 版权行不折行，避免「© 2026」与主体被拆开 */
+
+/* ═══════════════ 11. 打印 ═══════════════ */
+@media print{
+  nav{display:none}
+  section{padding-top:28px; break-inside:avoid}
+  figure,.card,.verdict{break-inside:avoid}
+  body{background:#fff}
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="kicker">AI 技术研究</p>
+    <h1>把智能体当作者：hermes-agent 的可迁移实践</h1>
+    <p class="lead">智能体编程的上限由环境决定，不由提示词决定。hermes-agent 用 1.37M 行代码证明：每一条规则都能变成一次会失败的检查，人工审查才可能退到金字塔尖端。</p>
+    <div class="meta">
+      <span>2026-12-12</span>
+      <span>军舰</span>
+      <span>从分层 AGENTS.md 到提示词快照：一套可执行的 SDLC 约束体系</span>
+      <span>单文件 HTML · 零外部依赖</span>
+    </div>
+  </div>
+</header>
+
+<nav>
+  <div class="wrap">
+    <!-- 目录项由 build_doc.py 从各章节的 data-nav 自动生成；手写时按需增删 -->
+    <!--NAV_START-->
+    <a href="#s01">01 摘要</a>
+    <a href="#s02">02 问题界定</a>
+    <a href="#s03">03 全周期地图</a>
+    <a href="#s04">04 意图层</a>
+    <a href="#s05">05 上下文</a>
+    <a href="#s06">06 约束层</a>
+    <a href="#s07">07 验证层</a>
+    <a href="#s08">08 产物层</a>
+    <a href="#s09">09 评审 CI</a>
+    <a href="#s10">10 成本边界</a>
+    <a href="#s11">11 落地边界</a>
+    <a href="#s12">12 参考来源</a>
+    <!--NAV_END-->
+  </div>
+</nav>
+
+<main>
+<div class="wrap">
+
+<section id="s01" data-nav="摘要">
+  <h2><span class="num">01</span>摘要</h2>
+  <p class="sub">先给判断，再给证据；只读这一页也能带走结论。</p>
+
+  <div class="grid3">
+    <div class="card"><div class="stat"><span class="v">1.37M</span><span class="u">行代码（Py 843k + TS 528k）</span></div></div>
+    <div class="card"><div class="stat"><span class="v">25</span><span class="u">项阻断检查，1 个入口</span></div></div>
+    <div class="card"><div class="stat"><span class="v">44</span><span class="u">个评测目录</span></div></div>
+  </div>
+  <div class="grid3">
+    <div class="card"><div class="stat"><span class="v">9,351</span><span class="u">个测试文件</span></div></div>
+    <div class="card"><div class="stat"><span class="v">16</span><span class="u">份分层 AGENTS.md</span></div></div>
+    <div class="card"><div class="stat"><span class="v">3,064</span><span class="u">条插件目录条目</span></div></div>
+  </div>
+
+  <p>这个仓库值得研究的理由，不是它把智能体做成了产品，而是它把「智能体作为主要代码作者」这件事，做成了仓库的物理结构：规则写在会被加载的地方，判断交给会失败的脚本，人只保留最后一道不可外包的审查。它的规模本身就是论据——87,531 次提交、59 条工作流、1.37M 行代码，靠的不是更勤奋的人，而是更少需要人盯的环节。</p>
+
+  <h3>七条判断</h3>
+  <ol class="steps">
+    <li><b>真正稀缺的不是提示词，是判定标准。</b>仓库里每一句「应该怎样」几乎都配了一个会失败的实现：说函数别太长，就有 per-unit 复杂度棘轮；说提示词别乱改，就有字节级快照加路径审批；说别写脆弱测试，就有评审拒绝规则。规则到检查的闭环率，才是可迁移的核心指标。</li>
+    <li><b>上下文是仓库结构问题，不是措辞问题。</b>16 份 AGENTS.md 分层加载，根文件上限 12,100 字符，根到任一领域的链条上限 30,600 字符，超了 CI 直接失败；两个最大的领域文件顶到只剩 100 余字符余量。预算不是建议，是硬约束。</li>
+    <li><b>测试与评测是两件事。</b>测试保证「契约没破」，评测回答「这次改动让智能体变强还是变弱」。44 个评测用真实会话、真实账单、真实工具调用做样本，不用合成榜单。</li>
+    <li><b>提示词和工具数组是构建产物。</b>9 个界面 × 4 个模型族的系统提示与工具 schema 被确定性渲染成快照提交进仓库，任何字节变化都以真实文本 diff 的形式出现在 PR 上，且需要核心组单独批准。</li>
+    <li><b>成本是一等公民。</b>「同一会话内的前缀缓存神圣不可侵犯」被写成第一不变量；缓存过期前有 warm / compact / offload 三态决策，keep-alive 的花费必须小于它避免的重写。压缩是唯一合法的前缀中断。</li>
+    <li><b>评审也要能被评审。</b>独立评审子智能体留下的探针（probe）必须能在修复前的代码上复现缺陷、在修复后通过；评审结论不是意见，是可执行的证据。</li>
+    <li><b>这套东西有规模门槛。</b>9,351 个测试文件、59 条工作流、25 项检查，小团队照搬会先被维护成本压死。可迁移的是排序原则与前五条，不是清单本身。</li>
+  </ol>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>poteto 式能力的本质，是把「我信不信这段代码」拆成五层可独立投资的资产：代码库形状、不靠模型的检查、运行时验证、文字规则、人工审查。这个仓库的独特价值，是它把五层全部做成了仓库里可执行的文件，而不是文档里的倡议。</p>
+  </div>
+</section>
+
+<section id="s02" data-nav="问题界定">
+  <h2><span class="num">02</span>问题界定</h2>
+  <p class="sub">「一个月三千个 PR」的前提是什么，以及它为什么不是「多开几个智能体」。</p>
+
+  <p>Lauren Tan（网名 poteto，SpaceXSI 首席工程师，Grok Bot 团队）在 2026 年 11 月的 AI Engineer Code Summit 上讲了一个反直觉的结论：她一个人单月合入约 3,000 个生产 PR、团队约 1.1 万个、回滚率约 0.5%，而她几乎不写长篇提示词。她做的事情是花半年时间把智能体的工作环境修到「可以信任」——把智能体容易犯的错，从「下次提示词里提醒它」变成「下次它根本犯不了」。</p>
+
+  <p>她把这个过程排成一座倒过来的金字塔：<b>越靠上的层越宽，代表工程师的时间越该投在那里；越靠下的层越窄，代表单位成本越高、越不该依赖</b>。人工审查在最尖端——不是因为它不重要，而是因为它最贵、最不可扩展，所以要想尽办法让到达它的问题变少。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 360" role="img" aria-label="倒金字塔：五层信任投资，上宽下窄，标注各层对应实现">
+        <text x="60" y="20" font-size="11" fill="#4A505A">上宽：工程师时间该投向这里</text>
+        <text x="900" y="20" text-anchor="end" font-size="11" fill="#4A505A">单位成本：低 → 高</text>
+
+        <polygon points="100,34 860,34 830,90 130,90" fill="#EAF4EA" stroke="#2E7D32"/>
+        <text x="150" y="57" font-size="13" font-weight="600" fill="#1B5820">代码库本身：API、架构、重构</text>
+        <text x="150" y="76" font-size="11" fill="#333941">把文件切到 2000 行以内 · facade 包 · 表驱动分派</text>
+
+        <polygon points="130,90 830,90 790,146 170,146" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="180" y="113" font-size="13" font-weight="600" fill="#1F5288">不靠模型判断的检查</text>
+        <text x="180" y="132" font-size="11" fill="#333941">25 项静态检查 · 每单位复杂度棘轮 · 边界 lint 基线</text>
+
+        <polygon points="170,146 790,146 750,202 210,202" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="220" y="169" font-size="13" font-weight="600" fill="#0A5750">运行时验证</text>
+        <text x="220" y="188" font-size="11" fill="#333941">单入口测试运行器 · 44 个真实样本评测 · hermes verify</text>
+
+        <polygon points="210,202 750,202 700,258 260,258" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="270" y="225" font-size="13" font-weight="600" fill="#8F3F06">文字规则</text>
+        <text x="270" y="244" font-size="11" fill="#333941">16 份分层 AGENTS.md · 30.6k 字符链预算 · 路由表</text>
+
+        <polygon points="260,258 700,258 630,314 330,314" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="340" y="281" font-size="13" font-weight="600" fill="#8E1C16">人工审查</text>
+        <text x="340" y="300" font-size="11" fill="#333941">CODEOWNERS 路径门禁 · 独立评审探针</text>
+
+        <text x="480" y="340" text-anchor="middle" font-size="11" fill="#4A505A">尖端：最贵、最不可扩展，所以要让到达这里的问题尽量少</text>
+      </svg>
+    </div>
+    <figcaption><b>图 1 · 信任投资的倒金字塔。</b>宽度表示工程师时间应投入的比重，不是重要性排序；越往下单位成本越高。右侧文字为该层在 hermes-agent 中的具体实现。模型改编自 Lauren Tan 2026 年 11 月演讲《All Code Is Slop (Except Mine)》。</figcaption>
+  </figure>
+
+  <h3>它不是什么</h3>
+  <p>把金字塔误读成「多开智能体、并发跑」是最常见的偏差。真正的差别在判定权的归属：并发只放大吞吐，不改变「谁来判定对错」。如果判定仍然发生在人工审查这一层，那么并发越多，尖端越堵，回滚率越高。</p>
+
+  <div class="tw"><table>
+    <caption>表 1 · 三种常见的「AI 原生开发」做法与代价</caption>
+    <thead><tr><th>做法</th><th>判定发生在哪</th><th>规模上去之后</th></tr></thead>
+    <tbody>
+      <tr><td>写更长的提示词，逐条叮嘱</td><td>模型每次重新理解</td><td>规则互相稀释，同一错误反复出现</td></tr>
+      <tr><td>多开窗口、并发跑任务</td><td>人工逐个审查</td><td>审查成为瓶颈，回滚率上升</td></tr>
+      <tr><td>修环境：让错误无法通过检查</td><td>脚本、编译器、测试</td><td>吞吐上升，人工只处理真正的新判断</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>这个仓库最值得学的一点，是它把「修环境」具体化成了可复制的工程动作：不是写一份更厚的规范，而是让规范在错误的瞬间以一条失败信息的形式出现，并且这条信息本身写着怎么改。第 06 章会展开这套机制的实现细节。</p>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>「poteto 式能力」不是提示词技巧，而是判定权的迁移：把「这段代码对不对」从人的阅读，迁移到代码库形状、静态检查、运行时验证三层；文字规则只负责解释为什么，人工只负责机器判不了的部分。</p>
+  </div>
+</section>
+
+<section id="s03" data-nav="全周期地图">
+  <h2><span class="num">03</span>全生命周期地图</h2>
+  <p class="sub">从「想做什么」到「跑在用户机器上」，每一环在这个仓库里对应什么实物。</p>
+
+  <p>多数团队的 SDLC 文档描述的是流程：谁在什么阶段做什么。这个仓库的做法相反——<b>每个阶段都对应一个可以被智能体读取、执行或违反的文件</b>。流程退出，实物进场。下表是同一条链上的九个停靠点，右侧是它能被机器检查的证据。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 580" role="img" aria-label="九层软件生命周期地图，每层列出仓库中的对应实现">
+        <text x="30" y="20" font-size="11" fill="#4A505A">阶段</text>
+        <text x="252" y="20" font-size="11" fill="#4A505A">仓库里的实物（可被读取、执行或违反）</text>
+
+        <rect x="30" y="30" width="210" height="46" rx="6" fill="#F0EAF9" stroke="#6D3FB5"/>
+        <text x="46" y="58" font-size="13" font-weight="600" fill="#5A3099">意图</text>
+        <text x="252" y="49" font-size="12" fill="#16181D">贡献准入规则：要什么、拒什么、什么必须私下报</text>
+        <text x="252" y="67" font-size="11" fill="#333941">footprint ladder 六级 · 自动分诊只允许三种关闭理由</text>
+
+        <rect x="30" y="86" width="210" height="46" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="46" y="114" font-size="13" font-weight="600" fill="#1F5288">上下文</text>
+        <text x="252" y="105" font-size="12" fill="#16181D">16 份分层 AGENTS.md，随目录自动加载</text>
+        <text x="252" y="123" font-size="11" fill="#333941">根 12.1k / 链 30.6k 字符预算 · 代码所有权地图 · 文档漂移闸门</text>
+
+        <rect x="30" y="142" width="210" height="46" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="46" y="170" font-size="13" font-weight="600" fill="#1F5288">设计</text>
+        <text x="252" y="161" font-size="12" fill="#16181D">窄腰架构：核心极小，能力在边缘</text>
+        <text x="252" y="179" font-size="11" fill="#333941">facade 包 + 主题模块 · 插件边界 lint 基线 · 家族包 ABC + 名字表</text>
+
+        <rect x="30" y="198" width="210" height="46" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="46" y="226" font-size="13" font-weight="600" fill="#8F3F06">编码</text>
+        <text x="252" y="217" font-size="12" fill="#16181D">25 项阻断检查收敛到一个入口，本地与 CI 同一命令</text>
+        <text x="252" y="235" font-size="11" fill="#333941">每单位复杂度只降不升 · 例外必须写理由 · 开关从 main 读</text>
+
+        <rect x="30" y="254" width="210" height="46" rx="6" fill="#EAF4EA" stroke="#2E7D32"/>
+        <text x="46" y="282" font-size="13" font-weight="600" fill="#1B5820">测试</text>
+        <text x="252" y="273" font-size="12" fill="#16181D">单一运行器复刻 CI 环境；禁止三类反模式测试</text>
+        <text x="252" y="291" font-size="11" fill="#333941">每文件子进程隔离 · 全进程断网 · 平台标记而非伪造 sys.platform</text>
+
+        <rect x="30" y="310" width="210" height="46" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="46" y="338" font-size="13" font-weight="600" fill="#0A5750">评测</text>
+        <text x="252" y="329" font-size="12" fill="#16181D">44 个评测回答「这次改动让智能体变强还是变弱」</text>
+        <text x="252" y="347" font-size="11" fill="#333941">真实会话样本 · 真实账单 · 离线可复算 · 实测与建模分列</text>
+
+        <rect x="30" y="366" width="210" height="46" rx="6" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="46" y="394" font-size="13" font-weight="600" fill="#8E1C16">评审</text>
+        <text x="252" y="385" font-size="12" fill="#16181D">独立评审子智能体 + 路径级人工门禁</text>
+        <text x="252" y="403" font-size="11" fill="#333941">评审必须留下能复现缺陷的探针 · 自动评论默认关闭</text>
+
+        <rect x="30" y="422" width="210" height="46" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="46" y="450" font-size="13" font-weight="600" fill="#0A5750">CI 与发布</text>
+        <text x="252" y="441" font-size="12" fill="#16181D">59 条工作流，按变更分类选车道，每条有执行时间预算</text>
+        <text x="252" y="459" font-size="11" fill="#333941">固定工具版本 · 依赖上限与 SHA 钉死 · 安装包端到端基线</text>
+
+        <rect x="30" y="478" width="210" height="46" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="46" y="506" font-size="13" font-weight="600" fill="#8F3F06">运维与成本</text>
+        <text x="252" y="497" font-size="12" fill="#16181D">前缀缓存三态决策 + 事故复盘工具链</text>
+        <text x="252" y="515" font-size="11" fill="#333941">warm / compact / expire-offload · 从账单反推钱花在哪</text>
+
+        <text x="30" y="556" font-size="11" fill="#4A505A">87,531 次提交 · 59 条工作流 · 1.37M 行代码：规模本身是这套结构的产物，也是它的门槛</text>
+      </svg>
+    </div>
+    <figcaption><b>图 2 · 九层生命周期与仓库实物对照。</b>每一层都能被智能体在无需人解释的情况下读到或被执行；这是「流程文档」与「可执行结构」的分界。数据来源：仓库实测，2026-12。</figcaption>
+  </figure>
+
+  <h3>三层最容易被忽略的实物</h3>
+  <p><b>意图层</b>：仓库里有一份「要什么 / 拒什么」的清单，明确到「新增一个没有具体消费者的 hook」属于该拒的范围。它同时是给人和给自动分诊机器人看的——机器人只被允许用三种理由关闭 PR：已在 main 实现、无法复现、逻辑不自洽。品味的判断权被明确收回给人。</p>
+  <p><b>评测层</b>：44 个 eval 不是 benchmark 复现，而是产品决策的证据库。它们回答的问题非常具体：把五个浏览器凭据工具合并成一个延迟加载工具之后，模型还找得到它吗？压缩到 49K token 后，模型还记得上一轮的 PR 号吗？</p>
+  <p><b>成本层</b>：这是最少被工程化的阶段。这里把它做成了可复算的取证工具：从会话数据库和日志重算每个会话的钱花在缓存写、缓存读还是输出上，并且明确区分「观测值」与「建模值」。</p>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>可迁移的不是九层，而是「每层都要有实物」这条纪律。任何一层只有文档、没有会失败的东西，它就会在压力下第一个消失——通常是测试和评测先消失，然后人工审查变成唯一防线。</p>
+  </div>
+</section>
+
+<section id="s04" data-nav="意图层">
+  <h2><span class="num">04</span>意图层</h2>
+  <p class="sub">先把「什么算好」写到机器能判断，否则后面每一层都在替人猜。</p>
+
+  <p>这个仓库的根 AGENTS.md 里有一节叫 Contribution rubric，只有三小段，却承担了整个项目的意图层：<b>要什么、拒什么、以及「在说这是 bug 之前先验证前提」</b>。它同时服务两类读者——人和自动分诊机器人。机器人被明确限制：只允许用三种理由关闭 PR，品味类判断必须留给人，拿不准时 PR 保持打开。</p>
+
+  <div class="tw"><table>
+    <caption>表 2 · 自动分诊机器人的权限边界（原文写在根 AGENTS.md）</caption>
+    <thead><tr><th>允许的关闭理由</th><th>含义</th><th>为什么可以交给机器</th></tr></thead>
+    <tbody>
+      <tr><td><code>implemented_on_main</code></td><td>main 上已经有等价实现</td><td>可执行验证：搜索代码与提交历史即可判定</td></tr>
+      <tr><td><code>cannot_reproduce</code></td><td>按报告步骤无法复现</td><td>可执行验证：复现失败本身就是证据</td></tr>
+      <tr><td><code>incoherent</code></td><td>描述自相矛盾、无法构成可处理的问题</td><td>结构判断，不涉及品味</td></tr>
+      <tr><td>其余一切</td><td>包括「不值得做」「设计不对」</td><td>收回给人：拿不准就保持打开</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>这条设计的价值在于它给了自动化一个<b>可撤回的授权</b>：机器人不能因为「看起来没必要」而关闭，只能因为「事实不成立」而关闭。绝大多数自动分诊出问题，都是把品味判断伪装成事实判断。</p>
+
+  <h3>足迹阶梯：把「该不该加东西」变成六级选择</h3>
+  <p>「这个能力该不该进核心」是最容易吵架的问题。仓库的解法是给出一条有顺序的阶梯：任何新能力都从最低一级开始试，能在低处解决就停，只有低处确实解决不了才往上走。每上一级，API 面、维护成本与撤回难度都更高——最后一级「新核心工具」的门槛最高，因为每个模型工具都会在每一次 API 调用里被发送。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 330" role="img" aria-label="六级足迹阶梯，从扩展现有代码到新增核心工具逐级升高">
+        <line x1="40" y1="252" x2="920" y2="252" stroke="#E3DFD6"/>
+
+        <rect x="60" y="192" width="112" height="60" rx="4" fill="#EAF4EA" stroke="#2E7D32"/>
+        <text x="116" y="184" text-anchor="middle" font-size="12" fill="#1B5820">扩展现有代码</text>
+        <text x="116" y="272" text-anchor="middle" font-size="11" fill="#4A505A">1</text>
+
+        <rect x="200" y="162" width="112" height="90" rx="4" fill="#EAF4EA" stroke="#2E7D32"/>
+        <text x="256" y="154" text-anchor="middle" font-size="12" fill="#1B5820">CLI 命令 + 技能</text>
+        <text x="256" y="272" text-anchor="middle" font-size="11" fill="#4A505A">2</text>
+
+        <rect x="340" y="132" width="112" height="120" rx="4" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="396" y="124" text-anchor="middle" font-size="12" fill="#1F5288">服务门控工具</text>
+        <text x="396" y="272" text-anchor="middle" font-size="11" fill="#4A505A">3</text>
+
+        <rect x="480" y="102" width="112" height="150" rx="4" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="536" y="94" text-anchor="middle" font-size="12" fill="#1F5288">插件</text>
+        <text x="536" y="272" text-anchor="middle" font-size="11" fill="#4A505A">4</text>
+
+        <rect x="620" y="72" width="112" height="180" rx="4" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="676" y="64" text-anchor="middle" font-size="12" fill="#8F3F06">目录内 MCP</text>
+        <text x="676" y="272" text-anchor="middle" font-size="11" fill="#4A505A">5</text>
+
+        <rect x="760" y="42" width="112" height="210" rx="4" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="816" y="34" text-anchor="middle" font-size="12" fill="#8E1C16">新核心工具</text>
+        <text x="816" y="272" text-anchor="middle" font-size="11" fill="#4A505A">6</text>
+
+        <text x="40" y="300" font-size="11" fill="#4A505A">越低越轻：能停在低处，就不要上行</text>
+        <text x="920" y="300" text-anchor="end" font-size="11" fill="#4A505A">越高越重：API 面更大、更难撤回</text>
+      </svg>
+    </div>
+    <figcaption><b>图 3 · 六级足迹阶梯。</b>相邻两级之间没有自动升级路径：选择依据是「低一级能不能真正解决问题」，而不是「高一级更省事」。来源：仓库根 AGENTS.md「Footprint ladder」，2026-12。</figcaption>
+  </figure>
+
+  <h3>要什么，拒什么</h3>
+  <div class="grid2">
+    <div class="card green">
+      <h3>要（Wanted）</h3>
+      <p>能在 main 上复现的真 bug 修复，且指出具体行号、覆盖同类兄弟路径；边缘处的扩展（适配器、模型、界面）接入既有 setup 流程；巨型文件拆成模块；同一类 PR 出现三次以上时抽成 ABC + 编排器；行为契约测试；用真实导入对临时 HERMES_HOME 做端到端；用 cherry-pick 抢救贡献者的 PR 以保留作者。</p>
+    </div>
+    <div class="card red">
+      <h3>拒（Rejected even when well-built）</h3>
+      <p>没有具体消费者的 hook；为非机密配置新增环境变量；「终端 + 文件读写或一个技能就能做」的新核心工具；在教学型工具上加 offset/limit 分页；会摧毁它所保护功能的「修复」；没有明确 opt-in 的出站遥测；变更检测型测试；改核心文件的插件；把第三方产品塞进核心树。</p>
+    </div>
+  </div>
+
+  <p>「拒」这一列比「要」更有信息量：它把六类最常见的「做得很漂亮但方向不对」提前命名了。尤其值得注意的是<b>「没有具体消费者的 hook」</b>与<b>「变更检测型测试」</b>——两者都是看起来专业、实际只会增加维护面子的工程装饰。</p>
+
+  <h3>在说「这是 bug」之前</h3>
+  <p>规则里有一条特别反直觉的要求：判定之前必须同时验证「主张」和「意图」，命令是 <code>git log -p -S "&lt;符号&gt;"</code>。原因是这个仓库里很多看起来像 bug 的行为是设计：profile 之间的隔离是故意的，某些「缺失」是承重的。一条无法指向 bug 具体发生行的修复，前提本身就是未经证实的。</p>
+  <p>安全报告也被分级：<code>SECURITY.md</code> 是范围权威，§3.1 类问题走私密渠道（GitHub Security Advisories 或安全邮箱），永不进公开 issue、PR 或提交信息；§3.2 的加固是普通公开工作。规则要求报告者指出跨越了 §2 的哪条边界，并给出 main 上的复现。</p>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>意图层的可迁移产物不是价值观，而是三张表：允许机器关闭的理由、允许进入核心的六级阶梯、明确拒绝的六类形状。把「拒绝」写清楚，比把「鼓励」写清楚更能减少无效工作。</p>
+  </div>
+</section>
+
+<section id="s05" data-nav="上下文">
+  <h2><span class="num">05</span>上下文层</h2>
+  <p class="sub">智能体读到的第一段文字，由仓库目录结构决定，而不是由提示词作者的心情决定。</p>
+
+  <p>这个仓库把「上下文工程」做成了文件系统问题。规则不是集中写在一个巨大的 AGENTS.md 里，而是按目录拆成 16 份：根文件只放「处处适用」的规则加一张路由表，每个领域目录放自己的细则，智能体在某个目录里工作时，加载器自动把从 git 根到该目录的整条链拼成一个项目上下文块。<b>就近原则替代了全量投喂</b>：改 `tools/` 时不需要读网关的分片规则。</p>
+
+  <p>更关键的是预算被写成了硬约束。链条在拼接后、截断前会被测量，上限是上下文窗口的 6%（128k 模型上约 30,720 字符）；根文件单独上限 12,100 字符，好给领域文件留空间。超了 <code>scripts/check</code> 直接失败，解决办法只有「把长文搬到开发者文档或兄弟文档」，不给你调高数字的选项。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 290" role="img" aria-label="AGENTS.md 预算占用条形图：根文件与三条加载链的占用百分比">
+        <line x1="880" y1="40" x2="880" y2="238" stroke="#B3261E" stroke-dasharray="4 4"/>
+        <text x="880" y="32" text-anchor="end" font-size="11" fill="#8E1C16">预算上限 100%</text>
+
+        <text x="170" y="76" text-anchor="end" font-size="12" fill="#16181D">根 AGENTS.md</text>
+        <rect x="180" y="60" width="689" height="24" rx="3" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="890" y="77" font-size="11" fill="#333941">98.4%</text>
+
+        <text x="170" y="126" text-anchor="end" font-size="12" fill="#16181D">gateway 链</text>
+        <rect x="180" y="110" width="698" height="24" rx="3" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="890" y="127" font-size="11" fill="#333941">99.7%</text>
+
+        <text x="170" y="176" text-anchor="end" font-size="12" fill="#16181D">tools 链</text>
+        <rect x="180" y="160" width="697" height="24" rx="3" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="890" y="177" font-size="11" fill="#333941">99.5%</text>
+
+        <text x="170" y="226" text-anchor="end" font-size="12" fill="#16181D">agent 链</text>
+        <rect x="180" y="210" width="513" height="24" rx="3" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="890" y="227" font-size="11" fill="#333941">73.3%</text>
+
+        <text x="180" y="266" font-size="11" fill="#4A505A">百分比 = 实际字符数 / 该层上限；根文件上限 12,100，链条上限 30,600</text>
+      </svg>
+    </div>
+    <figcaption><b>图 4 · 上下文预算的真实占用。</b>两个最大的领域分片只剩 101 与 162 字符余量——预算是被用满的，不是被遵守的。实测数据：<span class="src">仓库文件字节统计，2026-12</span></figcaption>
+  </figure>
+
+  <h3>三个不显眼但关键的机制</h3>
+  <p><b>其一，子目录提示走工具结果，不走系统提示。</b>当智能体在会话中途进入一个子目录，该目录的 AGENTS.md 提示会被追加到工具返回结果里（超过 32,000 字符做头尾截断），绝不重建系统提示。这是为了守住第一不变量：系统提示在一次会话里必须逐字节稳定，否则整段前缀缓存失效，用户的钱翻倍。</p>
+  <p><b>其二，拒绝把装好产品自带的规则当项目规则。</b>加载器只从当前工作目录读上下文文件，并拒绝工作目录之外的路径，所以用户家目录里的 <code>~/.claude/CLAUDE.md</code> 或 <code>~/.codex/AGENTS.md</code> 不会混进来。这条规则解决的是「智能体把别的产品的规则当成本项目的」这一常见污染。</p>
+  <p><b>其三，跨目录的就近加载需要一张地图。</b>因为规则被拆散了，所以有一份「代码所有权地图」：子系统 → 源码目录 → 该先读哪篇文档 → 测试镜像目录。它同时给出两条判据：改动应留在自己的子系统内；涉及两个子系统时，更窄的那个拥有这次改动。</p>
+
+  <div class="tw"><table>
+    <caption>表 3 · 规则分层的四类文件与各自的失效方式</caption>
+    <thead><tr><th>文件</th><th>承载什么</th><th>失效方式</th></tr></thead>
+    <tbody>
+      <tr><td>根 AGENTS.md</td><td>不变量、形状规则、路由表</td><td>超 12.1k 字符被截断；长文挤掉路由</td></tr>
+      <tr><td>领域 AGENTS.md</td><td>该子系统的陷阱与例外</td><td>链条超 30.6k；细到没人读</td></tr>
+      <tr><td>开发者文档站</td><td>长文、教程、契约全文</td><td>智能体不会自动读——需要路由表指路</td></tr>
+      <tr><td>文档漂移闸门</td><td>新配置键 / 新斜杠命令必须带文档</td><td>只拦新增；历史缺口进基线，不阻塞</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>最后一行值得单独说：文档检查用的是<b>棘轮式基线</b>——只让新增缺口失败，已有缺口记进基线，修好一个就自动从基线里消失。这样「补文档」永远是净收益，不会因为历史债被挡在门外。这个模式在后面第 06 章会反复出现，它是整套体系的基本手法。</p>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>上下文层可迁移的不是 AGENTS.md 这个文件名，而是三件事：按目录分层加载、对链条总长设硬上限、以及让「就近规则」只通过工具结果进入会话。做对这三件，规则才会被读到；否则再全的规则也只是给评审看的。</p>
+  </div>
+</section>
+
+<section id="s06" data-nav="约束层">
+  <h2><span class="num">06</span>约束层</h2>
+  <p class="sub">把「应该」变成「会失败的检查」，并把检查的强度锁在分支改不动的地方。</p>
+
+  <p>这是整个仓库最值得抄的一层。它做了一件看起来平淡的事：<b>把 CI 里所有阻断项收敛成一个入口，本地跑的命令与 CI 跑的命令是同一行</b>。<code>python scripts/check</code> 一次并发执行 25 项检查——21 个针对整棵树的守卫、2 个针对 diff 的守卫、ruff、以及复杂度棘轮。<code>just check</code> 是它的别名，CI 的 lint 工作流调用同一条命令。本地绿，就等于那条 CI 车道绿。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 250" role="img" aria-label="四道闸门：编辑、提交、推送、CI 合并前，各自判定什么">
+        <rect x="30" y="60" width="200" height="70" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="130" y="90" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">编辑</text>
+        <text x="130" y="112" text-anchor="middle" font-size="11" fill="#333941">语言服务器 / 测试</text>
+
+        <rect x="260" y="60" width="200" height="70" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="360" y="90" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">提交时</text>
+        <text x="360" y="112" text-anchor="middle" font-size="11" fill="#333941">判定索引快照</text>
+
+        <rect x="490" y="60" width="200" height="70" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="590" y="90" text-anchor="middle" font-size="13" font-weight="600" fill="#8F3F06">推送时</text>
+        <text x="590" y="112" text-anchor="middle" font-size="11" fill="#333941">判定每个被推的 tip</text>
+
+        <rect x="720" y="60" width="200" height="70" rx="6" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="820" y="90" text-anchor="middle" font-size="13" font-weight="600" fill="#8E1C16">CI 与合并前</text>
+        <text x="820" y="112" text-anchor="middle" font-size="11" fill="#333941">同一命令 + 固定工具</text>
+
+        <line x1="230" y1="95" x2="256" y2="95" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="256,95 248,91 248,99" fill="#4A505A"/>
+        <line x1="460" y1="95" x2="486" y2="95" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="486,95 478,91 478,99" fill="#4A505A"/>
+        <line x1="690" y1="95" x2="716" y2="95" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="716,95 708,91 708,99" fill="#4A505A"/>
+
+        <text x="130" y="160" text-anchor="middle" font-size="11" fill="#4A505A">反馈最快，覆盖最窄</text>
+        <text x="360" y="160" text-anchor="middle" font-size="11" fill="#4A505A">只判你暂存的内容</text>
+        <text x="590" y="160" text-anchor="middle" font-size="11" fill="#4A505A">不是判每个中间提交</text>
+        <text x="820" y="160" text-anchor="middle" font-size="11" fill="#4A505A">不可跳过，且不可放宽</text>
+
+        <text x="30" y="210" font-size="11" fill="#4A505A">hook 可 --no-verify 跳过一次；CI 不能。棘轮的开关从 main 读，不从被测分支读。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 5 · 四道闸门。</b>前三道是本地体验，第四道是唯一有合并效力的一道；关键是它们跑的是同一个脚本、同一份固定版本工具，所以本地通过能预测 CI 通过。来源：<code>scripts/check</code> 文档字符串与 lint 工作流，2026-12。</figcaption>
+  </figure>
+
+  <h3>棘轮：只允许变好</h3>
+  <p>复杂度治理最常见的失败是「一次性清理历史债」，因为它不可持续。这里换成了逐单位的地板机制：每个函数、每个文件都有自己的上限。新单位的门槛是固定的（圈复杂度 ≤ 20、≤ 300 行、嵌套 ≤ 6、文件 ≤ 2,000 行）；<b>已经超标的单位以它在基线版本上的实测值作为自己的上限，只能降不能升</b>。于是历史债不阻塞任何人，但谁也别想再把它推高一点。</p>
+
+  <div class="tw"><table>
+    <caption>表 4 · 棘轮的四条目标与三条防止「绕过」的设计</caption>
+    <thead><tr><th>维度</th><th>新单位上限</th><th>已超标单位</th><th>防绕过设计</th></tr></thead>
+    <tbody>
+      <tr><td>圈复杂度</td><td class="num">20</td><td>以基线实测值为上限</td><td>开关从 main 读，PR 不能自我放宽</td></tr>
+      <tr><td>函数长度</td><td class="num">300 行</td><td>只能更短</td><td>例外必须写 <code># health: allow 规则 -- 理由</code></td></tr>
+      <tr><td>嵌套深度</td><td class="num">6 层</td><td>只能更浅</td><td><code># noqa</code> 不豁免，评审会读到理由</td></tr>
+      <tr><td>文件行数</td><td class="num">2,000 行</td><td>不允许增长</td><td>移动代码保留原上限，改名才算新代码</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>最后一行那个细节很重要：<b>移动一个函数到新文件，它带着原来的上限和原来的违规走</b>；只有「改名 + 改写」才算新代码。否则重构就成了洗白历史债的通道。同理，「复制一份留在原地」也算新代码。</p>
+
+  <h3>三个值得单独学的实现细节</h3>
+  <p><b>每条规则的 fix 文本写的是本仓库的修法。</b>不是复述规则（「函数不要太长」），而是「把它拆成主题模块里的阶段函数，或者把分支梯改成字典 → 处理器」。这句话会在智能体触犯规则的瞬间被打印出来，所以它就是一次现场教学。</p>
+  <p><b>启发式规则先警告，直到有证据。</b>对比度不够、容易误报的规则标记为「回放验证前只警告」；验证方法是拿它去跑已合并 PR 的历史 diff，看命中里有多少是真问题。有了精度证据再转阻断。这避免了「新规则上线第一周把所有人堵死」。</p>
+  <p><b>守卫在一个进程里共享索引。</b>21 个 Python 静态守卫不再各自启动解释器、各自跑 <code>git ls-files</code>、各自 <code>ast.parse</code>，而是共用一份「被跟踪文件 + 文件文本 + AST」缓存并发执行。检查数量上去了，耗时反而可控——这是让「多检查」在经济上可行的前提。</p>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>约束层的三个可迁移动作：单一入口（本地 = CI）、逐单位地板（只降不升）、开关上收（从 main 读）。缺任何一条，检查都会在三个月内退化成建议——要么因为太慢没人跑，要么因为能改配置而被改掉。</p>
+  </div>
+</section>
+
+<section id="s07" data-nav="验证层">
+  <h2><span class="num">07</span>验证层</h2>
+  <p class="sub">测试守住「契约没破」，评测回答「这次改动让智能体变强还是变弱」。</p>
+
+  <p>把测试和评测混为一谈，是智能体项目最常见的工程错误。测试是布尔判定，要求确定性、快、每次提交都跑；评测是统计判定，要求真实样本、慢、只在决策点跑。这个仓库把它们分得很干净：<b>9,351 个测试文件管契约，44 个评测目录管方向</b>。</p>
+
+  <div class="tw"><table>
+    <caption>表 5 · 测试与评测的分工</caption>
+    <thead><tr><th>维度</th><th>测试（tests/）</th><th>评测（evals/）</th></tr></thead>
+    <tbody>
+      <tr><td>回答的问题</td><td>这条契约还成立吗</td><td>这个改动让它变强还是变弱</td></tr>
+      <tr><td>样本</td><td>构造的边界与不变量</td><td>真实会话、真实账单、真实工具调用</td></tr>
+      <tr><td>频率</td><td>每个 PR / 每次推送</td><td>按需、发布前、争议时</td></tr>
+      <tr><td>成本</td><td>分钟级、零模型调用</td><td>几十美元一次，或离线可复算</td></tr>
+      <tr><td>失败含义</td><td>不许合并</td><td>方向需要重新决策</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>测试层的五条硬规矩</h3>
+  <p><b>只用单一运行器。</b>禁止裸跑 pytest，因为运行器会强制 CI 同构：清空凭据变量、固定时区与编码、把 HERMES_HOME 指向临时目录，并用<b>每文件一个子进程</b>的隔离方式（不用 xdist）来防止模块级字典与 ContextVar 在文件之间泄漏。文档里直说：在大机器上带 API key 直接跑 pytest，反复造成「本地过、CI 挂」以及反向的事故。</p>
+  <p><b>抖动有明确政策。</b>失败的文件在新子进程里重试一次；被信号杀死或超时的文件永不重试（重启一个失控进程只会加倍伤害）；重试后通过算绿，但会打印 <code>⚠ FLAKY</code> 和两次输出——视为待修的 bug，而非噪声。测试里新出现的非零 <code>sleep</code> 会被棘轮拦下，必须改成等事件。</p>
+  <p><b>测试进程不能上网。</b>conftest 对整个 pytest 进程拒绝解析任何非本机地址，需要网络的只有显式标记的密钥门控金丝雀。要 HTTP 就用本地 fixture 起服务或打桩。这一条让「测试结果」与「今天外网通不通」解耦。</p>
+  <p><b>三类测试被明令禁止。</b>变更检测型（断言模型清单长度、配置版本号这类「预期会变」的数据）、读源码型（正则匹配 <code>.py</code> 文本，实现一改就误报，实现坏了反而通过）、伪造平台型（打补丁让解释器以为自己在另一个系统）。后者要用平台标记，在真机上跑；连真机进程拓扑这类断言，都有一条只在 <code>wine2e/**</code> 分支触发的真实 Windows 车道。</p>
+  <p><b>每个修复配 1–2 个不变量测试，并且要证明它在修复前是红的。</b>这句话在根规则里只有一行，但它把「测试通过」从自我安慰变成了证据：测试先在 base 上失败，修复后才通过。</p>
+
+  <h3>评测层的四个样本</h3>
+  <p>这 44 个评测的价值不在数量，而在它们提问题的方式——每个都对应一次真实的产品决策，而且都写清了「哪些数字不能信」。</p>
+
+  <div class="tw"><table>
+    <caption>表 6 · 四个评测的问题、样本与结论</caption>
+    <thead><tr><th>评测</th><th>它要回答的问题</th><th>样本与方法</th><th>结论与自我限制</th></tr></thead>
+    <tbody>
+      <tr><td>代码可导航性</td><td>智能体读一次定义要花多少 token</td><td>从测试的 import 反解出约 19,000 个真实「定位某符号」任务，用 tiktoken 计费</td><td>拆巨型文件让朴素成本降约 3 倍；但熟练策略几乎不变，且拆包后导入时间上升——两个数都要报</td></tr>
+      <tr><td>前缀再瘦身</td><td>把 5 个工具合成 1 个延迟加载工具后，模型还找得到吗</td><td>两棵真实 checkout、真实进程内智能体、7 个任务、每格独立子进程与临时家目录</td><td>延迟化没有降低工具发现率；出错格记 0 分并留在分母里，不剔除</td></tr>
+      <tr><td>上下文压缩</td><td>压到 49K token 后还记得关键事实吗</td><td>4 份 50 万 token 真实会话，每份 15 题回忆考卷，含真实 Codex CLI 对照</td><td>瘦身 + 检索 68.3% 对现状 45.8%，token 少 3.3 倍；机械锚点索引修好了「针尖事实」类失分</td></tr>
+      <tr><td>事故复盘</td><td>钱到底花在哪，哪些修复真的起作用</td><td>1,394 个会话、$19,302 账单、96,855 次工具调用，从数据库与日志重算</td><td>58% 花在缓存写；观测值与建模值分列，绝不合并成一个「总节省」</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>最后一行那个细节是全篇最值得抄的方法论：<b>报告里显式区分 OBSERVED（来自用量行、日志、git）与 MODELED（重建或回放）</b>，并且禁止把两者相加。绝大多数「AI 提效」报告的可信度问题，都来自把建模值当观测值汇总。</p>
+
+  <p>压缩评测还有一个更聪明的设计：考卷里混入了仓库自身的规则问题，例如「根 AGENTS.md 里，什么是不重建系统提示的唯一例外」。也就是说，它在测的不是通用知识，而是<b>压缩之后智能体还记不记得自己该遵守的工程约定</b>。这比测摘要流畅度有用得多。</p>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>验证层的门槛不是写多少测试，而是三个承诺：本地与 CI 同构、失败重试有政策、每个修复都能证明「修前是红的」。评测层的门槛则是另一个：样本必须来自真实流量，且报告必须承认自己哪些数字不可信。</p>
+  </div>
+</section>
+
+<section id="s08" data-nav="产物层">
+  <h2><span class="num">08</span>产物层</h2>
+  <p class="sub">提示词与工具 schema 是构建产物，不是散落在代码里的字符串。</p>
+
+  <p>只要提示词还是代码里的常量、工具列表还是注册表的副产物，它们的改动就是不可审的：一行常量挪个位置、一个工具集多挂一个工具、某段动态改写器改了措辞，diff 里看不到任何「模型将读到什么」。这个仓库的解法是<b>把模型看到的东西渲染成构建产物并提交</b>。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 250" role="img" aria-label="提示词表面快照流水线：生产代码经确定性渲染生成提交快照，测试比对并由路径审批">
+        <rect x="20" y="56" width="160" height="66" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="100" y="84" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">生产代码</text>
+        <text x="100" y="106" text-anchor="middle" font-size="11" fill="#333941">系统提示装配器</text>
+
+        <rect x="208" y="56" width="160" height="66" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="288" y="84" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">确定性渲染</text>
+        <text x="288" y="106" text-anchor="middle" font-size="11" fill="#333941">9 界面 × 4 模型族</text>
+
+        <rect x="396" y="56" width="160" height="66" rx="6" fill="#EAF4EA" stroke="#2E7D32"/>
+        <text x="476" y="84" text-anchor="middle" font-size="13" font-weight="600" fill="#1B5820">提交快照</text>
+        <text x="476" y="106" text-anchor="middle" font-size="11" fill="#333941">提示文本 + 工具数组</text>
+
+        <rect x="584" y="56" width="160" height="66" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="664" y="84" text-anchor="middle" font-size="13" font-weight="600" fill="#8F3F06">测试比对</text>
+        <text x="664" y="106" text-anchor="middle" font-size="11" fill="#333941">过期即失败</text>
+
+        <rect x="772" y="56" width="160" height="66" rx="6" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="852" y="84" text-anchor="middle" font-size="13" font-weight="600" fill="#8E1C16">路径审批</text>
+        <text x="852" y="106" text-anchor="middle" font-size="11" fill="#333941">核心组单独批准</text>
+
+        <line x1="180" y1="89" x2="204" y2="89" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="204,89 196,85 196,93" fill="#4A505A"/>
+        <line x1="368" y1="89" x2="392" y2="89" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="392,89 384,85 384,93" fill="#4A505A"/>
+        <line x1="556" y1="89" x2="580" y2="89" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="580,89 572,85 572,93" fill="#4A505A"/>
+        <line x1="744" y1="89" x2="768" y2="89" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="768,89 760,85 760,93" fill="#4A505A"/>
+
+        <text x="20" y="168" font-size="11" fill="#4A505A">渲染前逐项钉死：时钟、宿主 OS、网络、工具可用性、机器路径</text>
+        <text x="20" y="190" font-size="11" fill="#4A505A">这些输入每一项都曾在试渲染中改变过字节——引脚是试出来的，不是想出来的</text>
+        <text x="20" y="222" font-size="11" fill="#333941">结果：提示词的任何变化，都以真实文本 diff 的形式出现在评审里，而不是藏在常量里</text>
+      </svg>
+    </div>
+    <figcaption><b>图 6 · 提示词表面快照流水线。</b>渲染在一次性临时家目录中运行（原样配置、内置技能同步），磁盘、网络与时间都被施了桩，所以笔记本与 CI 跑出同一串字节。来源：<code>scripts/ci/prompt_surface.py</code>，2026-12。</figcaption>
+  </figure>
+
+  <p>这套机制的精妙处在于它<b>同时解决了三个问题</b>：审查（提示词变更可见）、回归（改了工具描述有没有意外影响别的界面）、权限（谁有权改模型行为）。第三条靠一条 CODEOWNERS 规则实现：快照目录需要核心组批准才能合并，而 CI 门禁本身不负责这件事。</p>
+
+  <h3>工具侧的四条准入规则</h3>
+  <p>工具是比提示词更贵的资产：<b>每个模型工具都会在每一次 API 调用里被发送</b>。所以「加一个工具」的门槛远高于「加一个技能」。四条规则值得直接抄：</p>
+
+  <div class="tw"><table>
+    <caption>表 7 · 工具设计的四条规则与它们的失败后果</caption>
+    <thead><tr><th>规则</th><th>反例（会被拒）</th><th>不这么做的后果</th></tr></thead>
+    <tbody>
+      <tr><td>工具描述不得提及其他工具集的工具</td><td>浏览器工具里写「优先用 web_search」</td><td>那个工具可能没启用，模型开始幻觉调用</td></tr>
+      <tr><td>教学型工具不加 offset / limit 分页</td><td>技能、提示、剧本类工具分页返回</td><td>模型只读第一页就往下做</td></tr>
+      <tr><td>check_fn 只回答「可达 / 已选」，不回答「界面」</td><td>用环境变量判断「是不是桌面端」</td><td>客户端在另一台机器上时静默失效</td></tr>
+      <tr><td>能力归属于会话，不归属于进程环境</td><td>按进程 env 决定工具是否出现</td><td>远程后端拓扑下工具被裁掉，提示词却还在说它可用</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>第二条尤其反直觉：几乎所有 API 设计习惯都会给列表加分页，但对教学型工具而言，分页等于「允许模型不读完」。这是把「模型的行为特征」当成 API 设计约束的典型例子——<b>接口形状要按读者的认知习惯设计，不是按工程师的整洁感设计</b>。</p>
+
+  <h3>技能是能力的默认出口</h3>
+  <p>贡献指南里有一句几乎粗暴的判据：「这个能力该做成技能还是工具？答案几乎总是技能。」只有当它需要端到端集成（API key、鉴权流、二进制流、实时事件）时才做成工具。技能本身也有硬标准：描述 ≤ 60 字符、一句话、以句号结尾；固定章节顺序（何时用 → 前置条件 → 如何跑 → 速查 → 步骤 → 陷阱 → 验证）；非平凡逻辑必须附脚本，不让模型每次现场写解析器；每个技能配一个只依赖标准库的测试。</p>
+  <p>还有一条关于署名的规则，看似琐碎但意义明确：外部贡献的技能，作者栏必须<b>人 first、产品 second</b>；如果提交是用产品起草的、作者写成产品名，要改回人的名字。原文是「credit the human, not the tool」。</p>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>把提示词当构建产物，是这一层最可复制的一招：它不需要新平台，只需要一个渲染脚本、一个提交的快照目录、一条过期即失败的测试、一条路径审批规则。四项加起来不到两百行代码，却把「模型行为变更」纳入了正常评审。</p>
+  </div>
+</section>
+
+<section id="s09" data-nav="评审 CI">
+  <h2><span class="num">09</span>评审与 CI</h2>
+  <p class="sub">机器负责「能不能合」，人负责「该不该合」——两者被刻意分开。</p>
+
+  <p>这个仓库对 AI 评审的态度很不主流：它装了 CodeRabbit，却在配置里<b>全仓关闭自动评审</b>。理由写在配置文件顶部：合并门禁是 CI 的必需检查加维护者评审，机器人评审不带合并权重，所以对全量 PR 自动开火只会增加评论噪声，不产生门禁价值。机器人保留、可随时召唤，但不参与「能不能合」。</p>
+
+  <p>与之相对，它自建了一个<b>独立评审子智能体</b>（<code>/review</code>）。这个评审和主对话完全隔离：后台全权限子智能体，走与后台委派相同的异步轨道，结果作为一次普通完成事件回到发起会话。它拿到最近 10 轮对话（每轮上限 12,000 字符），被明确要求「去打开 PR、读 diff、跑代码或测试，而不是只看摘录下判断」，输出必须包含：做了什么、是否正确完整、具体缺陷（尽量带文件行号）、哪些是验证过的哪些只是读过的、以及明确结论。</p>
+
+  <h3>评审要留下能复现缺陷的探针</h3>
+  <p>这是整套体系里最锋利的一招。仓库里有一个事故复盘目录，其中一半是「评审探针」：每个探针都曾在某个 PR 的第一版上复现出一个真实缺陷，修复后的版本必须通过它。探针不是断言「代码看起来对」，而是一个可执行脚本，比如：</p>
+
+  <div class="tw"><table>
+    <caption>表 8 · 三类评审探针的形态（摘自事故复盘目录）</caption>
+    <thead><tr><th>探针</th><th>它复现的缺陷</th><th>修复后的期望</th></tr></thead>
+    <tbody>
+      <tr><td>扫描器绕过</td><td>公开防线返回「已批准」，回调被触发，无害的诱饵脚本被执行</td><td>返回未批准、零回调、诱饵不执行</td></tr>
+      <tr><td>凭据身份</td><td>显式指定的 A 账号密钥在并发下变成 B 账号</td><td>显式账号保持 A，不随并发漂移</td></tr>
+      <tr><td>上下文上限</td><td>子智能体的上限在反复压缩与持久化后失效</td><td>上限跨压缩与落盘仍然成立</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>探针的价值是把「评审意见」变成「可回归的证据」：下一次同类改动如果重新引入这个缺陷，探针会红，不需要评审再想起来。评审的产出因此不是一段文字，而是一份能进测试套件的资产。</p>
+
+  <h3>CI：按变更选车道，但只准失败开放</h3>
+  <p>59 条工作流听起来夸张，真正控制成本的是分类器：它读 PR 的变更路径，输出一组车道布尔值，工作流再按布尔值决定跑哪些步骤。契约只有一句：<b>可以多跑一条不需要的车道，但绝不能跳过一条可能被这次改动破坏的车道</b>。空 diff 或任何 <code>.github/</code> 改动，全部车道打开。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 300" role="img" aria-label="CI 变更分类器把变更文件分到不同车道，慢车道在 PR 上跳过、在 main 上全跑">
+        <rect x="30" y="110" width="180" height="60" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="120" y="136" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">变更文件清单</text>
+        <text x="120" y="156" text-anchor="middle" font-size="11" fill="#333941">路径（含重命名）</text>
+
+        <rect x="260" y="110" width="160" height="60" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="340" y="136" text-anchor="middle" font-size="13" font-weight="600" fill="#8F3F06">分类器</text>
+        <text x="340" y="156" text-anchor="middle" font-size="11" fill="#333941">输出车道布尔值</text>
+
+        <line x1="210" y1="140" x2="256" y2="140" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="256,140 248,136 248,144" fill="#4A505A"/>
+
+        <rect x="520" y="34" width="380" height="42" rx="4" fill="#EAF4EA" stroke="#2E7D32"/>
+        <text x="536" y="60" font-size="12" font-weight="600" fill="#1B5820">Python 车道</text>
+        <text x="884" y="60" text-anchor="end" font-size="11" fill="#333941">pytest · ruff · 类型门禁 · 棘轮</text>
+
+        <rect x="520" y="88" width="380" height="42" rx="4" fill="#EAF4EA" stroke="#2E7D32"/>
+        <text x="536" y="114" font-size="12" font-weight="600" fill="#1B5820">前端车道</text>
+        <text x="884" y="114" text-anchor="end" font-size="11" fill="#333941">TS 类型矩阵 · 桌面构建</text>
+
+        <rect x="520" y="142" width="380" height="42" rx="4" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="536" y="168" font-size="12" font-weight="600" fill="#0A5750">数据车道</text>
+        <text x="884" y="168" text-anchor="end" font-size="11" fill="#333941">只改目录条目 → 只跑目录测试</text>
+
+        <rect x="520" y="196" width="380" height="42" rx="4" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="536" y="222" font-size="12" font-weight="600" fill="#8E1C16">慢车道</text>
+        <text x="884" y="222" text-anchor="end" font-size="11" fill="#333941">docker · nix · 端到端 · 真机后端</text>
+
+        <line x1="420" y1="140" x2="516" y2="55" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="516,55 507,57 511,64" fill="#4A505A"/>
+        <line x1="420" y1="140" x2="516" y2="109" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="516,109 507,111 511,118" fill="#4A505A"/>
+        <line x1="420" y1="140" x2="516" y2="163" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="516,163 507,165 511,172" fill="#4A505A"/>
+        <line x1="420" y1="140" x2="516" y2="217" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="516,217 507,219 511,226" fill="#4A505A"/>
+
+        <text x="30" y="270" font-size="11" fill="#4A505A">PR 上跳过的慢车道，在 main 的每次推送全部运行；空 diff 或 CI 自身改动则全开</text>
+      </svg>
+    </div>
+    <figcaption><b>图 7 · 变更分类与车道。</b>快车道按需精确启停，慢车道是唯一被允许在 PR 上跳过的一类——代价是它们只在 main 上暴露回归。来源：<code>scripts/ci/classify_changes.py</code>，2026-12。</figcaption>
+  </figure>
+
+  <p>配套的是<b>执行时间预算</b>：每条车道有一个秒数上限，取自 15 次 main 成功运行的最大值再乘 1.25 的跑机方差余量。超预算本身会让检查失败。这条规则防的不是偶发慢，而是「每加一个步骤就整体慢 5%」的慢性病——没有预算，CI 只会单向变慢。</p>
+
+  <p>合并纪律同样具体：合并前必须 rebase 到 main（并说明理由：从陈旧分支 squash 会静默回滚更新的修复）；每个修复配 1–2 个不变量测试并在 base 上证明是红的；提交信息用约定式前缀，scope 限定在固定集合内。</p>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>评审层的两条可迁移结论：一是别让不参与门禁的机器人在 PR 上刷存在感——噪声会训练人忽略评论；二是要求评审留下可执行的探针，让「评审意见」变成「回归资产」。CI 侧则是 fail-open 分类加时间预算，前者保安全，后者保速度。</p>
+  </div>
+</section>
+
+<section id="s10" data-nav="成本边界">
+  <h2><span class="num">10</span>成本与边界</h2>
+  <p class="sub">上下文不是免费的；把这句话写成不变量，才会真的省钱。</p>
+
+  <p>如果只能从这个仓库带走一条工程约束，应该是第一条：<b>同一会话内的提示前缀缓存神圣不可侵犯</b>。凡是会改变「模型已经读过的那段前缀」的操作——改写历史消息、切换工具集、重载记忆、中途重建系统提示——都被禁止，唯一的例外是上下文压缩。连斜杠命令这种「用户主动要求改状态」的操作，也被要求延迟到下一次会话生效，除非显式加 <code>--now</code>。</p>
+
+  <p>这条不变量不是为了省钱好看，而是因为账单结构就是这样：在一次 1,394 个会话、96,855 次工具调用的事故复盘里，<b>缓存写占了 57.8% 的花费，输出只占 23.6%，缓存读占 18.6%</b>。也就是说，钱主要花在「让模型重新读一遍已经读过的东西」上。前缀一断，整段重写，成本按上下文长度线性放大。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 300" role="img" aria-label="提示缓存生命周期：活跃、临界、保温、压缩、过期卸载五态">
+        <rect x="20" y="60" width="160" height="64" rx="6" fill="#EAF4EA" stroke="#2E7D32"/>
+        <text x="100" y="88" text-anchor="middle" font-size="13" font-weight="600" fill="#1B5820">活跃</text>
+        <text x="100" y="110" text-anchor="middle" font-size="11" fill="#333941">每次调用延长前缀</text>
+
+        <rect x="200" y="60" width="160" height="64" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="280" y="88" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">临界</text>
+        <text x="280" y="110" text-anchor="middle" font-size="11" fill="#333941">TTL 的 5/6 处</text>
+
+        <rect x="380" y="60" width="160" height="64" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="460" y="88" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">保温</text>
+        <text x="460" y="110" text-anchor="middle" font-size="11" fill="#333941">一次缓存读换一个 TTL</text>
+
+        <rect x="560" y="60" width="160" height="64" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="640" y="88" text-anchor="middle" font-size="13" font-weight="600" fill="#8F3F06">压缩</text>
+        <text x="640" y="110" text-anchor="middle" font-size="11" fill="#333941">预算耗尽且会话空闲</text>
+
+        <rect x="740" y="60" width="160" height="64" rx="6" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="820" y="88" text-anchor="middle" font-size="13" font-weight="600" fill="#8E1C16">过期并卸载</text>
+        <text x="820" y="110" text-anchor="middle" font-size="11" fill="#333941">交给持久化，等下次</text>
+
+        <line x1="180" y1="92" x2="196" y2="92" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="196,92 188,88 188,96" fill="#4A505A"/>
+        <line x1="360" y1="92" x2="376" y2="92" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="376,92 368,88 368,96" fill="#4A505A"/>
+        <line x1="540" y1="92" x2="556" y2="92" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="556,92 548,88 548,96" fill="#4A505A"/>
+        <line x1="720" y1="92" x2="736" y2="92" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="736,92 728,88 728,96" fill="#4A505A"/>
+
+        <text x="100" y="162" text-anchor="middle" font-size="11" fill="#4A505A">人打字时保温有预算</text>
+        <text x="280" y="162" text-anchor="middle" font-size="11" fill="#4A505A">工具运行中不计入</text>
+        <text x="460" y="162" text-anchor="middle" font-size="11" fill="#4A505A">首次未命中即停止</text>
+        <text x="640" y="162" text-anchor="middle" font-size="11" fill="#4A505A">每段空闲最多一次</text>
+        <text x="820" y="162" text-anchor="middle" font-size="11" fill="#4A505A">不发送任何请求</text>
+
+        <text x="20" y="232" font-size="11" fill="#333941">账本：缓存写 57.8% · 缓存读 18.6% · 输出 23.6%（1,394 会话 / $19,302）</text>
+        <text x="20" y="256" font-size="11" fill="#4A505A">所以「保温的花费必须小于它避免的那次整段重写」是一条可计算的决策，不是策略口号</text>
+      </svg>
+    </div>
+    <figcaption><b>图 8 · 缓存三态决策与账单结构。</b>保温只发送极小输出上限的重放请求；压缩本身就是一次新请求，所以不必检查旧前缀是否还热。账单数据来自仓库内事故复盘报告（观测值）。来源：<code>agent/prompt_cache_lifecycle/</code>、<code>evals/postmortem/README.md</code>，2026-12。</figcaption>
+  </figure>
+
+  <p>值得抄的不是这套状态机本身，而是<b>把「何时该花钱」写成可计算的比较</b>：一次保温的成本（一次缓存读 + 极小输出）与它避免的成本（一次整段重写）比大小。写不出这个比较，保温就会退化成「无脑续期」，反而更贵。</p>
+
+  <h3>供应链与执行路径</h3>
+  <p>安全侧的组织方式和它的评审体系是同一个思路：<b>按「谁能改变执行内容」划分权限，而不是按文件类型</b>。凡是在安装时或解释器启动时执行的文件（<code>setup.py</code>、<code>*.pth</code>、<code>sitecustomize.py</code>）、凡是决定 CI 执行什么的目录（<code>.github/</code>、<code>scripts/ci/</code>）、凡是决定装什么版本的清单（<code>pyproject.toml</code>、<code>uv.lock</code>、<code>pnpm-lock.yaml</code>），都需要核心组批准。</p>
+  <p>依赖策略也是可执行的：Python 依赖必须有上界（<code>&gt;=floor,&lt;next_major</code>），git 地址与 GitHub Action 钉到 40 位 SHA，纯 CI 用 <code>==</code> 精确版本；Python 依赖有 3 天「发布冷静期」（唯一豁免是 CA 证书，因为它必须在吊销当天生效），JS 是 14 天。理由写得很直白：上游包被投毒过，新版本需要时间被社区发现。</p>
+
+  <h3>归属：承认 AI 参与，但保留人的可追溯性</h3>
+  <p>仓库里有一个 <code>contributors/emails/</code> 映射目录和一条 CI 门禁：分支上每个提交邮箱必须能映射到具体贡献者。审计脚本会跳过机器人邮箱与 noreply，也会跳过 <code>anthropic.com</code>、<code>cursor.com</code> 这类厂商域名——也就是说，<b>它明确承认智能体参与编写，但仍要求人类作者链条完整</b>。抢救外部 PR 时用 cherry-pick 而不是重新提交，目的是让作者身份活下来。</p>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>成本、安全、归属三件事在这个仓库里是同一个方法的三个投影：先把「什么算违规 / 什么算贵 / 谁算作者」定义成可判定的事实，再把它放进一条会失败的检查。任何一环只有政策没有判定，都会在流量上来后失效。</p>
+  </div>
+</section>
+
+<section id="s11" data-nav="落地边界">
+  <h2><span class="num">11</span>落地与边界</h2>
+  <p class="sub">如果只有一个团队、一个仓库，前三个月该按什么顺序抄。</p>
+
+  <p>直接照搬会失败：这个仓库有 9,351 个测试文件、59 条工作流、3,064 条插件目录条目，维护它本身是一份全职工作。可迁移的是<b>顺序</b>——先建会失败的东西，再建让失败变便宜的东西，最后才建让判断自动化的东西。顺序错了，你会得到一堆没人跑的脚本。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 240" role="img" aria-label="三阶段落地路线：第一周入口与棘轮，第一月快照与评测，第一季评审探针与成本取证">
+        <rect x="30" y="62" width="270" height="86" rx="6" fill="#EAF4EA" stroke="#2E7D32"/>
+        <text x="165" y="92" text-anchor="middle" font-size="13" font-weight="600" fill="#1B5820">第 1 周 · 一个入口</text>
+        <text x="165" y="114" text-anchor="middle" font-size="11" fill="#333941">scripts/check：ruff + 3 个自写守卫</text>
+        <text x="165" y="132" text-anchor="middle" font-size="11" fill="#333941">+ 逐单位棘轮 + pre-push hook</text>
+
+        <rect x="345" y="62" width="270" height="86" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="480" y="92" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">第 1 月 · 两个证据</text>
+        <text x="480" y="114" text-anchor="middle" font-size="11" fill="#333941">提示词快照 + 过期即失败</text>
+        <text x="480" y="132" text-anchor="middle" font-size="11" fill="#333941">一个真实样本评测（20 个任务即可）</text>
+
+        <rect x="660" y="62" width="270" height="86" rx="6" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="795" y="92" text-anchor="middle" font-size="13" font-weight="600" fill="#8E1C16">第 1 季 · 判断自动化</text>
+        <text x="795" y="114" text-anchor="middle" font-size="11" fill="#333941">独立评审 + 探针进测试套件</text>
+        <text x="795" y="132" text-anchor="middle" font-size="11" fill="#333941">成本取证：从会话库反推花在哪</text>
+
+        <line x1="300" y1="105" x2="341" y2="105" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="341,105 333,101 333,109" fill="#4A505A"/>
+        <line x1="615" y1="105" x2="656" y2="105" stroke="#4A505A" stroke-width="1.5"/>
+        <polygon points="656,105 648,101 648,109" fill="#4A505A"/>
+
+        <text x="30" y="196" font-size="11" fill="#4A505A">前一阶段不成立就不要进下一阶段：没有单一入口，快照的失败没人看见；没有评测，探针只能证明「没坏」。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 9 · 三阶段落地顺序。</b>每个阶段的产出都是「会失败的东西」，而不是「写好的规范」；阶段之间是依赖关系，不是并行清单。</figcaption>
+  </figure>
+
+  <h3>可直接拿走的部分</h3>
+  <div class="tw"><table>
+    <caption>表 9 · 按投入产出排序的可抄清单</caption>
+    <thead><tr><th>做法</th><th>落地形态</th><th class="num">投入</th></tr></thead>
+    <tbody>
+      <tr><td>单一检查入口 + 本地/CI 同构</td><td>一个脚本 + 一条 CI 调用 + pre-push hook</td><td class="num">1 天</td></tr>
+      <tr><td>逐单位复杂度地板（只降不升）</td><td>一张目标表 + 基线对比 + 例外注释语法</td><td class="num">3 天</td></tr>
+      <tr><td>AGENTS.md 分层 + 字符预算</td><td>根文件 ≤ 12k、链条 ≤ 30.6k，超了 CI 失败</td><td class="num">2 天</td></tr>
+      <tr><td>提示词与工具 schema 快照</td><td>渲染脚本 + 提交目录 + 过期测试 + 路径审批</td><td class="num">3 天</td></tr>
+      <tr><td>测试反模式清单</td><td>写进评审标准：禁变更检测、禁读源码、禁伪造平台</td><td class="num">半天</td></tr>
+      <tr><td>变更分类 + 车道时间预算</td><td>路径 → 车道布尔值；每车道秒数上限</td><td class="num">2 天</td></tr>
+      <tr><td>文档漂移棘轮</td><td>新配置键/新命令必须有文档，历史缺口进基线</td><td class="num">2 天</td></tr>
+      <tr><td>评审探针</td><td>每个评审意见附一个能在修复前复现的脚本</td><td class="num">每 PR 半小时</td></tr>
+      <tr><td>成本取证</td><td>从会话库重算：缓存写/读/输出三段占比</td><td class="num">1 周</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>不要照抄的部分</h3>
+  <div class="grid2">
+    <div class="card red">
+      <h3>会反噬的四件事</h3>
+      <p><b>一份大而全的 AGENTS.md</b>：会被截断，模型只读一次，且无法就近生效。<b>让评审机器人参与门禁</b>：不带权重的评论只会训练人忽略评论。<b>允许分支放宽自己的检查</b>：开关必须从主干读。<b>把评测塞进每个 PR</b>：贵且慢，最后一定被关掉。</p>
+    </div>
+    <div class="card amber">
+      <h3>依赖规模的四件事</h3>
+      <p>3,064 条插件目录、44 个评测、59 条工作流都建立在「有持续真实流量」之上。没有流量就没有真实样本，没有样本的评测只能自欺。单团队应先做 1 个评测而不是 10 个，先做 3 条车道而不是 20 条。</p>
+    </div>
+  </div>
+
+  <h3>这套体系的失效边界</h3>
+  <p><b>它假设变更可以被静态判定。</b>规则、守卫、棘轮都建立在「错误在文本层面可识别」之上。对于「这个交互设计对不对」「这段文案好不好」这类判断，机器检查无能为力，仍会全部堆到人工审查——也就是金字塔尖端。这类项目的吞吐上限不由工具决定。</p>
+  <p><b>它假设有人维护检查本身。</b>25 项检查、44 个评测各自都会腐烂：路径变了、依赖升级了、启发式规则误报率上升了。仓库用「启发式先警告、回放验证后再阻断」和「基线只拦新增」来降低维护压力，但没有消除它。</p>
+  <p><b>它有明显的平台特化。</b>大量规则（profile 作用域、子进程环境构造、argv 进程识别）来自这个产品「一个进程服务多个配置档」的架构，换一个产品就不成立。抄规则文本没有意义，抄的是「把本产品的头号事故原因写成规则」这个动作。</p>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>最小可行版本只有四个文件：一个检查入口、一张棘轮目标表、一个提示词渲染脚本、一份分层 AGENTS.md。它们的共同点是——都能让某件事在出错的瞬间失败，并且失败信息里写着怎么改。</p>
+  </div>
+</section>
+
+<section id="s12" data-nav="参考来源">
+  <h2><span class="num">12</span>参考来源</h2>
+  <p class="sub">区分一手证据（仓库文件与实测）与二手整理（演讲转述）。</p>
+
+  <h3>一手：仓库内文件（本次直接读取）</h3>
+  <ol class="refs">
+    <li><code>AGENTS.md</code>（根，11,910 字符）：不变量、贡献准入规则、足迹阶梯、Python/TS 形状规则。2026-12-12 读取。</li>
+    <li><code>tests/AGENTS.md</code>、<code>tools/AGENTS.md</code>、<code>plugins/AGENTS.md</code>、<code>agent/AGENTS.md</code>、<code>skills/AGENTS.md</code>、<code>pm/AGENTS.md</code>：各领域的陷阱与例外。</li>
+    <li><code>scripts/check</code>：25 项阻断检查的单一入口；<code>scripts/pre_push.py</code>：变更文件级的快车道。</li>
+    <li><code>scripts/code_health/config.py</code>：棘轮目标、规则表、<code>ENFORCEMENT</code> 从 main 读取的实现。</li>
+    <li><code>scripts/ci/prompt_surface.py</code> + <code>tests/ci/test_prompt_surface.py</code> + <code>tests/fixtures/prompt_surface/</code>：提示词表面快照。</li>
+    <li><code>scripts/ci/check_agents_md_size.py</code>：12,100 / 30,600 字符预算与链式测量。</li>
+    <li><code>scripts/ci/classify_changes.py</code>、<code>scripts/ci/ci_budgets.json</code>、<code>scripts/ci/review_status.py</code>：车道分类、预算、结构化评审状态。</li>
+    <li><code>evals/codebase_navigability/README.md</code>、<code>evals/prefix_rediet/README.md</code>、<code>evals/postmortem/README.md</code>、<code>evals/compaction/results/SCORECARD-2026-08-15.md</code>：评测的问题、样本与自我限制。</li>
+    <li><code>agent/review_engine.py</code>、<code>agent/background_review.py</code>、<code>agent/verify/</code>：独立评审子智能体、回合后后台复盘、项目验证配方（后者移植自 grok-cli）。</li>
+    <li><code>agent/prompt_cache_lifecycle/__init__.py</code>：缓存三态决策；<code>agent/AGENTS.md</code> § Message-flow invariants：前缀稳定性约束。</li>
+    <li><code>.coderabbit.yaml</code>：全仓关闭自动评审的理由；<code>.github/CODEOWNERS</code>：路径级审批范围。</li>
+    <li><code>SECURITY.md</code>、<code>CONTRIBUTING.md</code>、<code>scripts/audit_pr_attribution.py</code>：安全分级、贡献优先级、作者归属审计。</li>
+    <li>本次实测（2026-12-12）：87,531 次提交；Python 843,434 行 / TypeScript 527,877 行；9,351 个测试文件；44 个评测目录；59 条工作流；16 份 AGENTS.md；3,064 条插件目录条目。</li>
+  </ol>
+
+  <h3>二手：演讲与整理（数字无第三方审计）</h3>
+  <ol class="refs">
+    <li>Lauren Tan（poteto），《All Code Is Slop (Except Mine)》，AI Engineer Code Summit，2026-11-11。核心主张：把智能体的错误逐层前移，工程师时间优先投向代码库与不依赖模型的检查。</li>
+    <li>Paul Kuo，《一个月三千个 PR 的前提：Lauren Tan 把 agent 的错改成代码检查》，2026-11。整理稿，含倒金字塔五层的转述。</li>
+    <li>51CTO，《跟 xAI 土豆姐学 Agent 提示词：不靠长篇模板，用对齐 + 自动化校验落地生产》，2026。整理稿，强调「同一个错纠正两次就写成检查脚本」。</li>
+    <li>说明：单月 3,000 个 PR、团队 1.1 万、回滚率约 0.5% 均为本人与团队自述，未经第三方审计；本文引用它们只作为背景，不作为证明。</li>
+  </ol>
+
+  <div class="callout">
+    <p><b>阅读方法建议。</b>若只读一份文件，读根 <code>AGENTS.md</code>；若只跑一个命令，跑 <code>python scripts/check</code> 看它如何把 25 项检查排成一次输出；若只抄一件事，抄「规则的 fix 文本写在规则里」——它让每次失败都变成一次现场教学。</p>
+  </div>
+</section>
+
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>把智能体当作者：hermes-agent 的可迁移实践</span>
+    <span class="copy">© 2026 研发中心</span>
+  </div>
+</footer>
+
+</body>
+</html>

@@ -1,0 +1,720 @@
+<!DOCTYPE html>
+<!--
+  ════════════════════════════════════════════════════════════════════════════
+  ai-research-doc · 骨架模板（风格唯一来源）
+  ════════════════════════════════════════════════════════════════════════════
+  用法：不要手抄本文件。用 scripts/build_doc.py 从这里读骨架：
+      python3 scripts/build_doc.py out.html --title "..." --kicker "..." \
+              --lead "..." --date 2026-12-04 --sections ch01.html ch02.html
+  或（不想用脚本时）复制本文件，把 main 里那个「章节占位标记」逐段替换为章节内容。
+  ⚠ 骨架正文里那个占位标记必须恰好出现 1 次 —— 注释里也不要再写它，
+    否则字符串替换会命中多次、成品内容静默翻倍（build_doc.py 会断言拦截）。
+
+  三条铁律：
+    1. 只用本文件已定义的 class，不要自造类名。自造类名 = 风格漂移。
+    2. 只用 :root 里已定义的 CSS 变量取色，SVG 里 fill/stroke 显式写 hex
+       （hex 必须来自 references/html-contract.md 的配色表）。
+    3. 零外部依赖：不引 CDN 字体 / 图标库 / 图表库 / 图片外链。
+       字体走系统栈，图表手写 SVG，位图必须 base64 内嵌。
+  ════════════════════════════════════════════════════════════════════════════
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="规则文档越写越长却无人验证？no-prose 的核心主张是：叙述文字要么能被代码强制，要么经盲法消融证明收益，其余都删。本文用 8 组示例拆解逐条分类、转换与护栏边界，并以 A/B/C 三条件实验和四周练习，把这套纪律练成习惯。">
+<meta name="keywords" content="no-prose, claude-md, agent-rules, blinded-ablation, code-enforcement, engineering-discipline">
+<meta name="author" content="军舰">
+<meta name="date" content="2026-12-11">
+<title>让规则可执行：no-prose 渐进实践指南</title>
+<style>
+/* ═══════════════ 1. 设计令牌（唯一取色来源） ═══════════════ */
+:root{
+  /* 纸面与文字三级灰阶 —— 全部 ≥3.0 对比度（纸白底 #FBFAF7） */
+  --paper:#FBFAF7;      /* 页面底色 */
+  --card:#FFFFFF;       /* 卡片底色 */
+  --ink:#16181D;        /* ≈9.9  正文 / 标题 */
+  --ink2:#333941;       /* ≈4.2  导语 / 表头 / 图注强调 */
+  --ink3:#4A505A;       /* ≈3.0  图注 / meta / 来源 / 坐标轴标签 */
+  /* 线条 */
+  --line:#E3DFD6;       /* 常规描边 */
+  --line2:#EFEBE2;      /* 表格斑马纹 / 浅分隔 */
+  /* 语义色：原色只用于色块 / 底纹 / 描边 */
+  --amber:#B45309;  --green:#2E7D32;  --blue:#2F6FB0;
+  --teal:#0F766E;   --purple:#6D3FB5; --red:#B3261E;
+  /* 语义色的「文字版」：凡当文字用一律用 -t，确保小字 ≥3.0 */
+  --amber-t:#8F3F06; --green-t:#1B5820; --blue-t:#1F5288;
+  --teal-t:#0A5750;  --purple-t:#5A3099; --red-t:#8E1C16;
+  /* 语义浅底（airiness 靠浅底纹获得，不靠把字冲淡） */
+  --amberbg:#FBF1E4; --greenbg:#EAF4EA; --bluebg:#E9F1F9;
+  --tealbg:#E6F2F1;  --purplebg:#F0EAF9; --redbg:#FBEAE8;
+  /* 语义浅底的配套描边（= 浅底色压暗一档） */
+  --amberline:#EBD9BF; --greenline:#CFE3CF; --blueline:#CBDCEE;
+  --tealline:#C6DFDC;  --purpleline:#DCCEEF; --redline:#F0CFCB;
+  /* 尺度 */
+  --maxw:1060px; --radius:10px; --gap:24px;
+}
+
+/* ═══════════════ 2. 基础排版 ═══════════════ */
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font:16px/1.75 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",
+       "PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  /* 全局兜底：防止长 token 撑破页面（坑 #12） */
+  overflow-wrap:break-word;
+}
+.wrap{max-width:var(--maxw); margin:0 auto; padding:0 24px}
+h1,h2,h3,h4{line-height:1.35; margin:0 0 .5em; font-weight:650; letter-spacing:-.01em}
+h1{font-size:34px}
+h2{font-size:25px}
+h3{font-size:19px}
+h4{font-size:16px}
+p{margin:0 0 1em}
+a{color:var(--blue-t); text-decoration:none; border-bottom:1px solid var(--line)}
+a:hover{border-bottom-color:var(--blue-t)}
+strong{font-weight:650}
+ul,ol{margin:0 0 1em; padding-left:1.4em}
+li{margin:.3em 0}
+hr{border:0; border-top:1px solid var(--line); margin:32px 0}
+
+/* 行内代码 / 代码块：绝不加 white-space:nowrap（坑 #12） */
+code{
+  font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--line2); padding:1px 5px; border-radius:4px;
+  overflow-wrap:anywhere;
+}
+pre{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:14px 16px; overflow-x:auto; margin:0 0 1em;
+}
+pre code{background:none; padding:0; font-size:13.5px; line-height:1.65}
+
+/* ═══════════════ 3. 页首（hero） ═══════════════ */
+header.hero{padding:64px 0 36px; border-bottom:1px solid var(--line)}
+.kicker{
+  font-size:12.5px; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--amber-t); font-weight:650; margin:0 0 14px;
+}
+header.hero h1{margin:0 0 16px; max-width:22em}
+.lead{font-size:18px; color:var(--ink2); margin:0 0 20px; max-width:44em}
+.meta{font-size:13px; color:var(--ink3); display:flex; flex-wrap:wrap; gap:6px 18px}
+.meta span::before{content:"·"; margin-right:18px; color:var(--line)}
+.meta span:first-child::before{content:none; margin:0}
+
+/* ═══════════════ 4. 粘性目录 ═══════════════ */
+nav{
+  position:sticky; top:0; z-index:20;
+  background:rgba(251,250,247,.92); backdrop-filter:saturate(1.4) blur(8px);
+  border-bottom:1px solid var(--line);
+}
+nav .wrap{display:flex; gap:4px; overflow-x:auto; padding-top:8px; padding-bottom:8px}
+nav a{
+  flex:0 0 auto; font-size:13.5px; color:var(--ink2);
+  padding:5px 10px; border-radius:6px; border:0; white-space:nowrap;
+}
+nav a:hover{background:var(--line2); color:var(--ink)}
+/* 锚点跳转留白：否则标题被粘性导航压住（坑 #15） */
+section{scroll-margin-top:24px}
+
+/* ═══════════════ 5. 章节 ═══════════════ */
+main{padding:8px 0 72px}
+section{padding:60px 0 0}
+section>h2{display:flex; align-items:baseline; gap:12px; margin-bottom:20px}
+section>h2 .num{
+  font-size:13px; font-weight:700; letter-spacing:.06em;
+  color:var(--amber-t); flex:0 0 auto;
+}
+.sub{font-size:14.5px; color:var(--ink3); margin:-10px 0 22px}
+
+/* ═══════════════ 6. 卡片与栅格（子项必须 min-width:0，坑 #10） ═══════════════ */
+.card{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:20px 22px; margin:0 0 var(--gap); min-width:0;
+}
+.card>h3,.card>h4{margin-top:0}
+.card>:last-child{margin-bottom:0}
+.grid2,.grid3{display:grid; gap:var(--gap); margin:0 0 var(--gap)}
+.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid2>*,.grid3>*,.axis>div{min-width:0}
+@media(max-width:860px){ .grid2,.grid3{grid-template-columns:minmax(0,1fr)} }
+
+/* 语义底纹卡片：底色用 *bg，描边用 *line，标题文字用 *-t */
+.card.amber{background:var(--amberbg); border-color:var(--amberline)}
+.card.green{background:var(--greenbg); border-color:var(--greenline)}
+.card.blue{background:var(--bluebg);  border-color:var(--blueline)}
+.card.teal{background:var(--tealbg);  border-color:var(--tealline)}
+.card.purple{background:var(--purplebg); border-color:var(--purpleline)}
+.card.red{background:var(--redbg);   border-color:var(--redline)}
+.card.amber h3,.card.amber h4{color:var(--amber-t)}
+.card.green h3,.card.green h4{color:var(--green-t)}
+.card.blue h3,.card.blue h4{color:var(--blue-t)}
+.card.teal h3,.card.teal h4{color:var(--teal-t)}
+.card.purple h3,.card.purple h4{color:var(--purple-t)}
+.card.red h3,.card.red h4{color:var(--red-t)}
+
+/* 结论框（每章末尾的判断） */
+.verdict{
+  border-left:3px solid var(--amber); background:var(--amberbg);
+  border-radius:0 var(--radius) var(--radius) 0;
+  padding:16px 20px; margin:20px 0 0;
+}
+.verdict h4{color:var(--amber-t); margin:0 0 6px; font-size:15px}
+.verdict p:last-child{margin-bottom:0}
+
+/* 提示框（中性） */
+.callout{
+  border:1px dashed var(--line); border-radius:var(--radius);
+  padding:14px 18px; margin:0 0 var(--gap); color:var(--ink2); font-size:15px;
+}
+.callout>:last-child{margin-bottom:0}
+
+/* ═══════════════ 7. 数据元件 ═══════════════ */
+.stat{display:flex; flex-direction:column; gap:2px; min-width:0}
+.stat .v{font-size:30px; font-weight:700; line-height:1.15; color:var(--ink)}
+.stat .u{font-size:12.5px; color:var(--ink3)}
+.tag,.pill{
+  display:inline-block; font-size:11.5px; font-weight:600; line-height:1;
+  padding:4px 8px; border-radius:999px; margin:0 4px 4px 0;
+  background:var(--line2); color:var(--ink2);
+}
+.tag.amber{background:var(--amberbg); color:var(--amber-t)}
+.tag.green{background:var(--greenbg); color:var(--green-t)}
+.tag.blue{background:var(--bluebg);  color:var(--blue-t)}
+.tag.teal{background:var(--tealbg);  color:var(--teal-t)}
+.tag.purple{background:var(--purplebg); color:var(--purple-t)}
+.tag.red{background:var(--redbg);   color:var(--red-t)}
+
+/* 键值表（紧凑事实列表） */
+.kv{display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:0 0 1em; font-size:15px}
+.kv dt{color:var(--ink3); white-space:nowrap}
+.kv dd{margin:0; min-width:0}
+
+/* 步骤条（上手路径 / 落地顺序） */
+.steps{list-style:none; padding:0; margin:0 0 var(--gap); counter-reset:st}
+.steps>li{
+  position:relative; padding:0 0 18px 38px; margin:0;
+  border-left:1px solid var(--line); counter-increment:st;
+}
+.steps>li:last-child{border-left-color:transparent; padding-bottom:0}
+.steps>li::before{
+  content:counter(st); position:absolute; left:-13px; top:0;
+  width:26px; height:26px; border-radius:50%;
+  background:var(--card); border:1px solid var(--line);
+  color:var(--amber-t); font-size:12.5px; font-weight:700;
+  display:flex; align-items:center; justify-content:center;
+}
+.steps>li>b{display:block; margin-bottom:2px}
+
+/* ═══════════════ 8. 表格 ═══════════════ */
+.tw{overflow-x:auto; margin:0 0 var(--gap)}   /* 表内横向滚动是设计内的 */
+table{width:100%; border-collapse:collapse; font-size:14.5px; background:var(--card)}
+caption{caption-side:top; text-align:left; font-size:13px; color:var(--ink3); padding-bottom:8px}
+th,td{padding:9px 12px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top}
+thead th{
+  font-size:12.5px; letter-spacing:.04em; color:var(--ink2);
+  border-bottom:1.5px solid var(--ink3); white-space:nowrap;
+}
+tbody tr:nth-child(even){background:var(--line2)}
+td.num,th.num{text-align:right; font-variant-numeric:tabular-nums}
+/* 窄屏：表格转块级横向滚动，绝不允许撑破页面（坑 #10 / [C]） */
+@media(max-width:760px){ table{display:block; overflow-x:auto} }
+
+/* ═══════════════ 9. 图表（手写 SVG） ═══════════════ */
+figure{margin:0 0 32px; min-width:0}
+.fig-box{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:16px; overflow-x:auto; min-width:0;
+}
+.fig-box svg{display:block; width:100%; height:auto; min-width:600px}
+figcaption{font-size:13px; color:var(--ink3); margin-top:10px; line-height:1.6}
+figcaption b{color:var(--ink2); font-weight:650}
+/* 位图（仅在无法用 SVG 表达时使用，必须 base64 内嵌） */
+figure img{display:block; max-width:100%; height:auto; border-radius:6px; margin:0 auto}
+
+/* ═══════════════ 10. 来源与页脚 ═══════════════ */
+.src{font-size:13px; color:var(--ink3); margin:6px 0 0}
+.src a{color:var(--ink3); border-bottom-color:var(--line)}
+ol.refs{font-size:13.5px; color:var(--ink2); padding-left:1.6em}
+ol.refs li{margin:.45em 0}
+ol.refs .t{color:var(--ink3)}
+footer{
+  border-top:1px solid var(--line); padding:28px 0 56px;
+  font-size:13px; color:var(--ink3);
+}
+footer .wrap{display:flex; flex-wrap:wrap; gap:8px 24px; justify-content:space-between}
+footer .copy{white-space:nowrap}   /* 版权行不折行，避免「© 2026」与主体被拆开 */
+
+/* ═══════════════ 11. 打印 ═══════════════ */
+@media print{
+  nav{display:none}
+  section{padding-top:28px; break-inside:avoid}
+  figure,.card,.verdict{break-inside:avoid}
+  body{background:#fff}
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="kicker">资料解读</p>
+    <h1>让规则可执行：no-prose 渐进实践指南</h1>
+    <p class="lead">规则写在文档里只是愿望，写进类型、lint 和测试才会真正拦住错误。no-prose 的核心不是删文字，而是逐条分类、编码验证，再用盲法消融证明留下的文字确实值得。本文用 8 组示例和 4 周练习，把这套纪律练成习惯。</p>
+    <div class="meta">
+      <span>2026-12-11</span>
+      <span>军舰</span>
+      <span>从一段 CLAUDE.md 开始，把核心思想练成肌肉记忆</span>
+      <span>单文件 HTML · 零外部依赖</span>
+    </div>
+  </div>
+</header>
+
+<nav>
+  <div class="wrap">
+    <!-- 目录项由 build_doc.py 从各章节的 data-nav 自动生成；手写时按需增删 -->
+    <!--NAV_START-->
+    <a href="#s01">01 主张</a>
+    <a href="#s02">02 逐条分类</a>
+    <a href="#s03">03 转成检查</a>
+    <a href="#s04">04 护栏边界</a>
+    <a href="#s05">05 盲法消融</a>
+    <a href="#s06">06 按规则裁剪</a>
+    <a href="#s07">07 渐进练习</a>
+    <a href="#s08">08 边界与来源</a>
+    <!--NAV_END-->
+  </div>
+</nav>
+
+<main>
+<div class="wrap">
+
+<section id="s01" data-nav="主张">
+  <h2><span class="num">01</span>主张</h2>
+  <p class="sub">为什么写得再好的规则文档，也抵不过一条会失败的检查。</p>
+
+  <div class="kv">
+    <dt>它解决的问题</dt><dd><code>AGENTS.md</code> / <code>CLAUDE.md</code> / rules / skills 越写越长，规则彼此重复、无人验证，最后变成"写了等于没写"的愿望清单。</dd>
+    <dt>它的核心主张</dt><dd>面向智能体的叙述文字只有两种合法身份：能被代码强制执行，或者在盲法消融中证明自己带来了可测收益。其余都删。</dd>
+    <dt>它给出的动作</dt><dd>逐条分类 → 能编码的先编码并验证 → 删掉原文 → 对剩余文字做盲法消融 → 按预设规则裁剪。</dd>
+    <dt>本文的目标</dt><dd>把这套动作拆成 4 周的练习，每一周都有具体输入、产出和验收标准。</dd>
+  </div>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 280" role="img" aria-label="no-prose 的五步核心闭环：分类、编码、验证、消融、裁剪">
+        <rect x="60" y="80" width="160" height="60" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="140" y="115" text-anchor="middle" font-size="14" font-weight="600" fill="#8F3F06">逐条分类</text>
+        <rect x="270" y="80" width="160" height="60" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="350" y="115" text-anchor="middle" font-size="14" font-weight="600" fill="#1F5288">转成检查</text>
+        <rect x="480" y="80" width="160" height="60" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="560" y="115" text-anchor="middle" font-size="14" font-weight="600" fill="#0A5750">验证会失败</text>
+        <rect x="690" y="80" width="160" height="60" rx="6" fill="#EAF4EA" stroke="#2E7D32"/>
+        <text x="770" y="115" text-anchor="middle" font-size="14" font-weight="600" fill="#1B5820">消融与裁剪</text>
+        <defs>
+          <marker id="flowArrow1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#4A505A"/>
+          </marker>
+        </defs>
+        <line x1="222" y1="110" x2="264" y2="110" stroke="#4A505A" marker-end="url(#flowArrow1)"/>
+        <line x1="432" y1="110" x2="474" y2="110" stroke="#4A505A" marker-end="url(#flowArrow1)"/>
+        <line x1="642" y1="110" x2="684" y2="110" stroke="#4A505A" marker-end="url(#flowArrow1)"/>
+        <path d="M770 142 L770 186 L140 186 L140 146" fill="none" stroke="#B3261E" stroke-dasharray="5 4" marker-end="url(#flowArrow1)"/>
+        <text x="480" y="222" text-anchor="middle" font-size="12" fill="#8E1C16">红色回环：检查没在真实违规上失败，就退回重写检查，原文不许删</text>
+        <text x="480" y="252" text-anchor="middle" font-size="12" fill="#4A505A">能编码的都编码，只有编码不了且消融证明有效的文字才留下</text>
+      </svg>
+    </div>
+    <figcaption><b>图 1 · no-prose 的核心闭环。</b>注意"验证"是唯一一道闸门：没有它，"删文字"就只是猜测。来源：<span class="src">backnotprop/pstack，no-prose/SKILL.md，2026 [一手]</span></figcaption>
+  </figure>
+
+  <div class="grid3">
+    <div class="card amber"><h3>判断一</h3><p>文字的可靠性不由措辞决定，由是否可执行决定。</p></div>
+    <div class="card blue"><h3>判断二</h3><p>分类粒度是"每一条主张"，不是"整份文件"。</p></div>
+    <div class="card teal"><h3>判断三</h3><p>盲法消融是门槛：证明不了收益，就删除。</p></div>
+  </div>
+
+  <div class="callout">
+    本文所有示例均为<b>教学构造</b>，用于演示动作，不是对原技能的效果实测；核心思想来自 no-prose 技能原文，链接见最后一章。
+  </div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>掌握 no-prose 不是学会一套删文档的文案技巧，而是建立一条工程纪律：任何规则都要么能被机器判定，要么能被实验证明。</p>
+  </div>
+</section>
+
+<section id="s02" data-nav="逐条分类">
+  <h2><span class="num">02</span>逐条分类</h2>
+  <p class="sub">先别急着删：把每条主张扔进三个筐里。</p>
+
+  <p>假设某项目的 <code>CLAUDE.md</code> 里有下面 8 条。[示例] 先自己判一遍，再看下面的答案表。</p>
+
+<pre><code># 项目约定
+1. 响应体统一包含 code、message、data 三个字段。
+2. 提交前必须跑测试。
+3. 所有 API 调用都要带超时。
+4. 生产环境禁止把堆栈返回给客户端。
+5. 遇到不确定的需求，先问用户再动手。
+6. 本项目用 pnpm，不要生成 package-lock.json。
+7. 函数尽量短小，可读性优先。
+8. 删除数据库表字段前必须与 DBA 确认。</code></pre>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 300" role="img" aria-label="三类主张的分类决策树">
+        <rect x="380" y="20" width="200" height="52" rx="6" fill="#F0EAF9" stroke="#6D3FB5"/>
+        <text x="480" y="52" text-anchor="middle" font-size="14" font-weight="600" fill="#5A3099">这一条主张讲什么？</text>
+        <path d="M480 72 L480 104 M200 104 L760 104 M200 104 L200 132 M480 104 L480 132 M760 104 L760 132" fill="none" stroke="#E3DFD6" stroke-width="1.5"/>
+        <rect x="40" y="132" width="240" height="124" rx="6" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="60" y="160" font-size="13" font-weight="600" fill="#8E1C16">复述代码或类型</text>
+        <text x="60" y="186" font-size="12" fill="#16181D">判据：脚本/类型已有</text>
+        <text x="60" y="210" font-size="12" fill="#16181D">动作：直接删除</text>
+        <text x="60" y="234" font-size="12" fill="#4A505A">例：字段约定</text>
+        <rect x="360" y="132" width="240" height="124" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="380" y="160" font-size="13" font-weight="600" fill="#1F5288">可机械强制执行</text>
+        <text x="380" y="186" font-size="12" fill="#16181D">判据：能写出失败用例</text>
+        <text x="380" y="210" font-size="12" fill="#16181D">动作：转 lint / 类型 / 测试</text>
+        <text x="380" y="234" font-size="12" fill="#4A505A">例：跑测试、带超时</text>
+        <rect x="680" y="132" width="240" height="124" rx="6" fill="#F0EAF9" stroke="#6D3FB5"/>
+        <text x="700" y="160" font-size="13" font-weight="600" fill="#5A3099">不可简化的判断</text>
+        <text x="700" y="186" font-size="12" fill="#16181D">判据：依赖语境与权衡</text>
+        <text x="700" y="210" font-size="12" fill="#16181D">动作：保留，下沉到按需规则</text>
+        <text x="700" y="234" font-size="12" fill="#4A505A">例：先问用户再动手</text>
+        <text x="480" y="284" text-anchor="middle" font-size="12" fill="#4A505A">粒度是一条主张，不是整份文件；多文件审计先记录编辑前后字节数</text>
+      </svg>
+    </div>
+    <figcaption><b>图 2 · 分类决策树。</b>第三个筐最容易滥用：凡是"我懒得编码"的规则都可能被塞进去，所以判据必须是"依赖语境与权衡"。来源：<span class="src">no-prose/SKILL.md 第 1 节，2026 [一手]</span></figcaption>
+  </figure>
+
+  <div class="tw"><table>
+    <caption>表 1 · 8 条主张的分类结果 [示例]</caption>
+    <thead><tr><th>编号</th><th>分类</th><th>理由</th><th>落点</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>复述类型</td><td>类型定义本身就是契约</td><td>删文字，写 <code>ApiResponse&lt;T&gt;</code></td></tr>
+      <tr><td>2</td><td>可机械执行</td><td>"跑了没有"可判定</td><td>CI / pre-commit 强制</td></tr>
+      <tr><td>3</td><td>可机械执行</td><td>超时值可断言</td><td>统一请求客户端默认超时 + 测试</td></tr>
+      <tr><td>4</td><td>安全护栏</td><td>可编码，但属风险规则</td><td>先加运行时配置与测试，再删文字</td></tr>
+      <tr><td>5</td><td>不可简化判断</td><td>何时"不确定"无法机械判定</td><td>留在按需技能，不进常驻根文件</td></tr>
+      <tr><td>6</td><td>可机械执行</td><td>文件存在性可判定</td><td>CI 检查 + <code>.npmrc</code></td></tr>
+      <tr><td>7</td><td>太模糊</td><td>"尽量短小"没有阈值</td><td>改成 50 行的 lint 阈值，否则删</td></tr>
+      <tr><td>8</td><td>运维护栏</td><td>跨团队流程，无现有检查</td><td>保留，直到真实迁移检查上线</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>分类的产出不是一份"该删清单"，而是一张落点表：每条主张都要指明去类型、去 lint、去测试，还是留在按需规则里。</p>
+  </div>
+</section>
+
+<section id="s03" data-nav="转成检查">
+  <h2><span class="num">03</span>转成检查</h2>
+  <p class="sub">把"应该"改写成一条会失败的机器判定。</p>
+
+  <p>下面四组前后对照覆盖最常见的三类落点：脚本、类型、lint。左列是原文，右列是替代它的检查。[示例]</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 300" role="img" aria-label="把叙述文字转成检查并经过验证闸门">
+        <rect x="40" y="24" width="350" height="44" rx="5" fill="#EFEBE2" stroke="#E3DFD6"/>
+        <text x="56" y="52" font-size="13" fill="#16181D">「提交前必须跑测试」</text>
+        <line x1="400" y1="46" x2="440" y2="46" stroke="#4A505A"/>
+        <rect x="450" y="24" width="470" height="44" rx="5" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="466" y="52" font-size="13" fill="#1F5288">verify 脚本 + CI 阻断，漏跑即失败</text>
+        <rect x="40" y="84" width="350" height="44" rx="5" fill="#EFEBE2" stroke="#E3DFD6"/>
+        <text x="56" y="112" font-size="13" fill="#16181D">「响应必须有 code 字段」</text>
+        <line x1="400" y1="106" x2="440" y2="106" stroke="#4A505A"/>
+        <rect x="450" y="84" width="470" height="44" rx="5" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="466" y="112" font-size="13" fill="#0A5750">类型 + 运行时断言，缺字段即抛错</text>
+        <rect x="40" y="144" width="350" height="44" rx="5" fill="#EFEBE2" stroke="#E3DFD6"/>
+        <text x="56" y="172" font-size="13" fill="#16181D">「禁止硬编码密钥」</text>
+        <line x1="400" y1="166" x2="440" y2="166" stroke="#4A505A"/>
+        <rect x="450" y="144" width="470" height="44" rx="5" fill="#FBEAE8" stroke="#B3261E"/>
+        <text x="466" y="172" font-size="13" fill="#8E1C16">gitleaks 扫描命中即阻断提交</text>
+        <rect x="40" y="212" width="880" height="60" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="60" y="238" font-size="13" font-weight="600" fill="#8F3F06">验证闸门：构造一次真实违规</text>
+        <text x="60" y="258" font-size="12" fill="#16181D">检查失败 → 才允许删除原文；检查没失败 → 修检查，原文一个字都不许动</text>
+      </svg>
+    </div>
+    <figcaption><b>图 3 · 转换与验证闸门。</b>最常被跳过的是底部那一步：没验证过的检查，等于把"文档里的愿望"换成"配置里的愿望"。来源：<span class="src">no-prose/SKILL.md 第 2 节，2026 [一手]</span></figcaption>
+  </figure>
+
+  <h3>示例 A：流程约定 → 脚本 + CI</h3>
+<pre><code>// package.json（片段）
+"scripts": {
+  "verify": "pnpm lint &amp;&amp; pnpm test --run"
+}
+// .github/workflows/ci.yml（片段）
+- run: pnpm verify</code></pre>
+  <p>删掉原文的验收条件：<code>pnpm test</code> 失败时 CI 必须变红。可以先故意制造一个失败用例，确认红灯后再删文字。</p>
+
+  <h3>示例 B：字段约定 → 类型 + 运行时校验</h3>
+<pre><code>type ApiResponse&lt;T&gt; = { code: number; message: string; data: T };
+
+function assertResponse(x: unknown): asserts x is ApiResponse&lt;unknown&gt; {
+  if (!x || typeof x !== "object") throw new Error("bad response");
+  const r = x as Record&lt;string, unknown&gt;;
+  if (typeof r.code !== "number" || typeof r.message !== "string" || !("data" in r)) {
+    throw new Error("bad response shape");
+  }
+}</code></pre>
+  <p>类型管编译期，断言管运行时。删掉原文的验收条件：构造一个缺 <code>code</code> 的响应，断言必须抛错。</p>
+
+  <h3>示例 C：安全与风格 → lint / 扫描器</h3>
+<pre><code>gitleaks detect --source . --redact          // 命中密钥即非零退出
+"max-lines-per-function": ["error", { "max": 50 }]  // 超限即报错</code></pre>
+  <p>"函数尽量短小"这类没有阈值的句子，要么给出可判定数字，要么承认它是判断而不是规则——不要留在常驻根文件里装规则。</p>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>转换的完成标志不是"我写了 lint"，而是"我用一个真实违规让检查失败过"。删原文之前，必须有这条证据。</p>
+  </div>
+</section>
+
+<section id="s04" data-nav="护栏边界">
+  <h2><span class="num">04</span>护栏边界</h2>
+  <p class="sub">哪些文字哪怕"看起来可编码"，也不能顺手删掉。</p>
+
+  <div class="grid2">
+    <div class="card green"><h3>可以删</h3><p>复述类型、包脚本、编译器或 linter 已经强制的内容；已经转为检查并通过违规验证的内容。</p></div>
+    <div class="card red"><h3>不能删</h3><p>运维、运行时、安全护栏；跨团队流程约定；只有"推测性方案"、还没有真实强制代码的一切。</p></div>
+  </div>
+
+  <p>原文在这里设了一条很硬的禁令：<b>不要基于一段你没读过、也没改过的代码的推测性草图，就删除操作性、运行时或安全规则。</b>换句话说，"我打算写个检查来替代它"不算替代，"检查已经上线且在违规样本上验证失败过"才算。</p>
+
+  <div class="tw"><table>
+    <caption>表 2 · 四类高风险文字的处理方式 [示例]</caption>
+    <thead><tr><th>症状</th><th>根因</th><th>正确处理</th><th>验证状态</th></tr></thead>
+    <tbody>
+      <tr><td>"删除字段前找 DBA 确认"</td><td>跨团队流程，代码判定不了</td><td>保留在路径规则；等迁移检查真正上线再删</td><td>未编码，保留</td></tr>
+      <tr><td>"生产环境禁止回传堆栈"</td><td>属于安全护栏，且可编码</td><td>先加配置 + 断言测试，验证后再删原文</td><td>已验证，可删</td></tr>
+      <tr><td>"部署前必须人工确认容量"</td><td>依赖实时业务语境</td><td>留在按需技能，不进常驻根文件</td><td>不可编码，保留</td></tr>
+      <tr><td>"接口尽量兼容旧版"</td><td>表述模糊，无法判定</td><td>改成契约测试，或承认是判断、下沉</td><td>待明确</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>常驻根文件怎么瘦身</h3>
+  <ol class="steps">
+    <li><b>先把任务专属内容搬走</b>放进按需加载的技能，或按路径生效的规则文件。</li>
+    <li><b>根文件只留检查抓不到的</b><code>AGENTS.md</code> 与 <code>CLAUDE.md</code> 里只保留精简护栏和导航。</li>
+    <li><b>没有幸存文字就停</b>若第 2 步后无文字可消融，或短文件只剩精简护栏，到此结束：不写消融章节，不做字节数仪式。</li>
+    <li><b>只被要求审计时的收尾</b>跨多文档裁剪完毕，结尾给一句"下一步可对幸存文字做消融"即可，不要塞一份没执行的计划。</li>
+  </ol>
+
+  <div class="callout">
+    这一步的失败模式是"为了文档变短而删护栏"。文档短不是目标，<b>把可靠性从文字迁移到代码</b>才是目标；迁移没完成，文字就得留着。
+  </div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>判断一条文字能不能删，看的不是"我能不能写个检查"，而是"检查是否已经存在、是否验证过、失败是否会被人看见"。</p>
+  </div>
+</section>
+
+<section id="s05" data-nav="盲法消融">
+  <h2><span class="num">05</span>盲法消融</h2>
+  <p class="sub">用对照实验证明：剩下的文字确实配得上它的字节。</p>
+
+  <p>编码与裁剪之后仍会有少量文字幸存——多为判断、权衡与护栏。原文要求对它们做一次盲法消融评测（blinded ablation），而不是凭直觉说"这段挺重要"。[示例]</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 290" role="img" aria-label="A、B、C 三种实验条件与共同约束">
+        <rect x="40" y="30" width="260" height="160" rx="6" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="60" y="60" font-size="14" font-weight="600" fill="#8F3F06">条件 A · 完整</text>
+        <text x="60" y="88" font-size="12" fill="#16181D">当前全部指令 + 技能</text>
+        <text x="60" y="112" font-size="12" fill="#16181D">保留所有幸存文字</text>
+        <text x="60" y="148" font-size="12" fill="#4A505A">基线：收益上限</text>
+        <rect x="350" y="30" width="260" height="160" rx="6" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="370" y="60" font-size="14" font-weight="600" fill="#1F5288">条件 B · 仅领域</text>
+        <text x="370" y="88" font-size="12" fill="#16181D">只保留领域指令</text>
+        <text x="370" y="112" font-size="12" fill="#16181D">去掉技能与额外文档</text>
+        <text x="370" y="148" font-size="12" fill="#4A505A">测：技能层价值</text>
+        <rect x="660" y="30" width="260" height="160" rx="6" fill="#F0EAF9" stroke="#6D3FB5"/>
+        <text x="680" y="60" font-size="14" font-weight="600" fill="#5A3099">条件 C · 最小</text>
+        <text x="680" y="88" font-size="12" fill="#16181D">仅最小化根指令</text>
+        <text x="680" y="112" font-size="12" fill="#16181D">零技能、零额外文档</text>
+        <text x="680" y="148" font-size="12" fill="#4A505A">测：文字总价值</text>
+        <rect x="40" y="216" width="880" height="52" rx="6" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="60" y="240" font-size="13" font-weight="600" fill="#0A5750">共同约束</text>
+        <text x="60" y="258" font-size="12" fill="#16181D">同一组真实任务 · 每条件 3 次隔离重复 · 干净提交 · 唯一差异是被测文字 · 自动探针 + 跨厂商裁判</text>
+      </svg>
+    </div>
+    <figcaption><b>图 4 · A/B/C 三条件设计。</b>C 不是"空白组"，而是"最小根指令组"：它回答的是"所有额外文字加起来到底值多少"。来源：<span class="src">no-prose/SKILL.md 第 3 节，2026 [一手]</span></figcaption>
+  </figure>
+
+  <h3>开跑前先写死裁剪规则</h3>
+  <div class="tw"><table>
+    <caption>表 3 · 预注册规则示例 [示例]</caption>
+    <thead><tr><th>项</th><th>事先写下的内容</th><th>为什么必须提前</th></tr></thead>
+    <tbody>
+      <tr><td>主判据</td><td>A 的中位数 ≥ B + 2 分，且 ≥ C + 2 分</td><td>防止跑完结果后再挑对自己有利的阈值</td></tr>
+      <tr><td>回退条件</td><td>任一探针测试通过率下降即视为失败</td><td>分数涨了但关键行为退化，仍不能保留</td></tr>
+      <tr><td>重复次数</td><td>每条件 3 次全新隔离运行</td><td>单次波动无法区分信号与噪声</td></tr>
+      <tr><td>评分输入</td><td>只看盲化后的 diff 与产物</td><td>裁判知道哪组是 A，就会倾向于给 A 高分</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>盲化卫生：四个必须做的动作</h3>
+  <ol class="steps">
+    <li><b>评分前剥离身份</b>去掉分支名、提交 SHA、智能体笔记，再交给裁判模型。</li>
+    <li><b>换一家厂商做裁判</b>自动化探针负责硬指标，独立裁判模型负责软指标，成对比较时平衡呈现顺序。</li>
+    <li><b>审计原始 transcript</b>区分"智能体真的打开了文件"与"文件只在系统提示里出现过"。</li>
+    <li><b>标记泄漏</b>跨条件读取 git 历史、兄弟分支或其他运行记录，一律算盲化缺陷。</li>
+  </ol>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>消融实验的价值不在于得出"文字有用"这个结论，而在于逼你事先写下"怎样的结果我就认输"。</p>
+  </div>
+</section>
+
+<section id="s06" data-nav="按规则裁剪">
+  <h2><span class="num">06</span>按规则裁剪</h2>
+  <p class="sub">记分卡长什么样，以及怎样把"这次分数"变成"下次的检查"。</p>
+
+  <div class="tw"><table>
+    <caption>表 4 · 示例记分卡（教学构造，非实测）[示例]</caption>
+    <thead><tr><th>条件</th><th class="num">中位数</th><th>3 次分布</th><th class="num">探针通过率</th><th class="num">文字字节</th></tr></thead>
+    <tbody>
+      <tr><td>A · 完整</td><td class="num">84</td><td>82 / 84 / 86</td><td class="num">100%</td><td class="num">4120</td></tr>
+      <tr><td>B · 仅领域</td><td class="num">81</td><td>78 / 81 / 83</td><td class="num">96%</td><td class="num">2240</td></tr>
+      <tr><td>C · 最小</td><td class="num">76</td><td>72 / 76 / 79</td><td class="num">88%</td><td class="num">380</td></tr>
+    </tbody>
+  </table></div>
+
+  <p>按表 3 的预注册规则判读：A − B = 3 ≥ 2，A − C = 8 ≥ 2，且 A 相对 B 探针未下降 → <b>幸存文字通过</b>。但判读还包括三件容易被跳过的事。</p>
+
+  <div class="grid3">
+    <div class="card amber"><h3>打开率</h3><p>列出从未被智能体打开过的文档与技能，一份不留地删。</p></div>
+    <div class="card red"><h3>盲化缺陷</h3><p>transcript 或产物中的泄漏、读兄弟分支、读到别次运行，逐条登记。</p></div>
+    <div class="card blue"><h3>帮助与伤害</h3><p>把"额外文字帮了哪里、害了哪里"写成具体案例，而不是总体印象。</p></div>
+  </div>
+
+  <h3>把失败模式转成检查，而不是再加一段话</h3>
+  <div class="tw"><table>
+    <caption>表 5 · 从失败到检查 [示例]</caption>
+    <thead><tr><th>重复出现的失败</th><th>不要写</th><th>要写的是</th></tr></thead>
+    <tbody>
+      <tr><td>提交前漏跑 verify</td><td>"记得跑测试啊"</td><td>pre-commit + CI 强制脚本</td></tr>
+      <tr><td>删了字段但类型没改</td><td>"改字段要同步类型"</td><td>契约测试 + 编译错误</td></tr>
+      <tr><td>实验组读到别次运行</td><td>"注意隔离环境"</td><td>自动化隔离断言，违规即失败</td></tr>
+      <tr><td>文档写着旧规则</td><td>"定期更新文档"</td><td>CI 检查文档中的规则标记与代码一致</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="callout">
+    删文档时按预先注册的规则办，不给幸存文字找例外理由。原文说得很直白：<b>Never rationalize keeping prose that missed the bar.</b> 没达标就是删。
+  </div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>裁剪的终点不是"文档更短"，而是"文档里的每句话都能回答：谁在验证它？"答不上来的，转成检查或者删除。</p>
+  </div>
+</section>
+
+<section id="s07" data-nav="渐进练习">
+  <h2><span class="num">07</span>渐进练习</h2>
+  <p class="sub">四周走完一遍，把核心思想练成习惯而不是知识。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 285" role="img" aria-label="从会分类到会证明的四级成熟度阶梯">
+        <rect x="24" y="190" width="220" height="60" rx="5" fill="#E9F1F9" stroke="#2F6FB0"/>
+        <text x="134" y="212" text-anchor="middle" font-size="12" font-weight="600" fill="#1F5288">L1 会分类</text>
+        <text x="134" y="232" text-anchor="middle" font-size="11" fill="#16181D">每条主张贴标签</text>
+        <text x="134" y="246" text-anchor="middle" font-size="11" fill="#16181D">产出落点表</text>
+        <rect x="254" y="154" width="220" height="96" rx="5" fill="#E6F2F1" stroke="#0F766E"/>
+        <text x="364" y="176" text-anchor="middle" font-size="12" font-weight="600" fill="#0A5750">L2 会编码</text>
+        <text x="364" y="198" text-anchor="middle" font-size="11" fill="#16181D">写类型 / lint / 脚本</text>
+        <text x="364" y="216" text-anchor="middle" font-size="11" fill="#16181D">写出失败用例</text>
+        <text x="364" y="234" text-anchor="middle" font-size="11" fill="#16181D">原文先别删</text>
+        <rect x="484" y="118" width="220" height="132" rx="5" fill="#FBF1E4" stroke="#B45309"/>
+        <text x="594" y="140" text-anchor="middle" font-size="12" font-weight="600" fill="#8F3F06">L3 会验证</text>
+        <text x="594" y="162" text-anchor="middle" font-size="11" fill="#16181D">违规样本上跑一次</text>
+        <text x="594" y="180" text-anchor="middle" font-size="11" fill="#16181D">检查必须失败</text>
+        <text x="594" y="198" text-anchor="middle" font-size="11" fill="#16181D">CI 必须亮红灯</text>
+        <text x="594" y="216" text-anchor="middle" font-size="11" fill="#16181D">通过后删原文</text>
+        <text x="594" y="234" text-anchor="middle" font-size="11" fill="#16181D">不留双份</text>
+        <rect x="714" y="82" width="220" height="168" rx="5" fill="#F0EAF9" stroke="#6D3FB5"/>
+        <text x="824" y="104" text-anchor="middle" font-size="12" font-weight="600" fill="#5A3099">L4 会证明</text>
+        <text x="824" y="126" text-anchor="middle" font-size="11" fill="#16181D">挑 1 个真实任务</text>
+        <text x="824" y="144" text-anchor="middle" font-size="11" fill="#16181D">预注册裁剪规则</text>
+        <text x="824" y="162" text-anchor="middle" font-size="11" fill="#16181D">A / B / C 各 3 次</text>
+        <text x="824" y="180" text-anchor="middle" font-size="11" fill="#16181D">审计 transcript</text>
+        <text x="824" y="198" text-anchor="middle" font-size="11" fill="#16181D">盲化评分</text>
+        <text x="824" y="216" text-anchor="middle" font-size="11" fill="#16181D">按规则裁剪</text>
+        <text x="824" y="234" text-anchor="middle" font-size="11" fill="#16181D">失败转成检查</text>
+        <text x="480" y="270" text-anchor="middle" font-size="12" fill="#4A505A">每级都以前一级为前提：不会分类就编码，最容易把护栏当废话删掉</text>
+      </svg>
+    </div>
+    <figcaption><b>图 5 · 四级成熟度阶梯。</b>L1—L3 是日常纪律，L4 是定期审计；不要一上手就做消融，那会让实验变成走过场。</figcaption>
+  </figure>
+
+  <div class="tw"><table>
+    <caption>表 6 · 四周练习安排 [示例]</caption>
+    <thead><tr><th>周次</th><th>练什么</th><th>产出物</th><th>验收标准</th></tr></thead>
+    <tbody>
+      <tr><td>第 1 周</td><td>拿自己项目的根文件逐条贴三类标签</td><td>落点表 + 编辑前后字节数</td><td>每条主张都有分类和落点，没有"整份文件"级判断</td></tr>
+      <tr><td>第 2 周</td><td>挑 3 条可编码主张，写成类型或检查</td><td>3 段代码 + 3 个失败用例</td><td>每个检查在违规样本上确实失败</td></tr>
+      <tr><td>第 3 周</td><td>验证后删原文，并把常驻文件瘦身</td><td>diff + 保留清单</td><td>被替换的原文零残留；护栏逐条注明保留理由</td></tr>
+      <tr><td>第 4 周</td><td>对幸存文字做一次小型 A/B/C 消融</td><td>预注册规则 + 记分卡 + 裁剪决定</td><td>阈值事先写定；发现泄漏或回退就按规则处理</td></tr>
+    </tbody>
+  </table></div>
+
+  <ol class="steps">
+    <li><b>从最痛的一条开始</b>不要一上来审全仓库；挑一条你反复提醒智能体、它却总忘的规则。</li>
+    <li><b>让它失败一次</b>故意制造违规，确认检查报错，这一步比写代码本身更重要。</li>
+    <li><b>删掉文字并观察一周</b>如果智能体仍然做对，说明检查真的接管了；如果做错，说明检查没覆盖到。</li>
+    <li><b>把复盘写回检查</b>发现的每种失败模式都变成测试、类型或 lint，不再新增文字。</li>
+  </ol>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>这个思想的难点不在理解，而在克制：每次想"再加一句提醒"的时候，改成写一个会失败的断言。</p>
+  </div>
+</section>
+
+<section id="s08" data-nav="边界与来源">
+  <h2><span class="num">08</span>边界与来源</h2>
+  <p class="sub">三个常见误读，以及本文依据的原文。</p>
+
+  <div class="tw"><table>
+    <caption>表 7 · 常见误读与纠正</caption>
+    <thead><tr><th>误读</th><th>纠正</th></tr></thead>
+    <tbody>
+      <tr><td>no-prose 就是把文档删空</td><td>它只删能被检查覆盖、或没通过消融的文字；安全与运维护栏在真实替代上线前必须保留。</td></tr>
+      <tr><td>每次都要跑 A/B/C 消融</td><td>若第 2 步后无幸存文字，或短文件仅剩精简护栏，原文明确要求到此停止。</td></tr>
+      <tr><td>分数涨了就能留下文字</td><td>要同时满足预先注册的差值阈值且探针无回退；未达标不得找理由保留。</td></tr>
+      <tr><td>写成 lint 就算完成</td><td>必须在真实违规上验证失败，并删掉被替换的原文，不能双份并存。</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="verdict">
+    <h4>本文结论</h4>
+    <p>no-prose 的核心思想可以压缩成一句话：把可靠性从"希望智能体读到"迁移到"机器会拦住"，剩下确实需要人判断的部分，用实验证明它值得存在。这是观点，来自对技能原文的解读，不是社区共识。</p>
+  </div>
+
+  <h3>参考来源</h3>
+  <ol class="refs">
+    <li>backnotprop/pstack，<a href="https://github.com/backnotprop/pstack/blob/HEAD/skills/no-prose/SKILL.md">no-prose/SKILL.md 原文</a>，2026-12-04 [一手]</li>
+    <li><a href="https://buildwithclaude.com/skill/no-prose">BuildWithClaude · no-prose 技能页</a>，2026 [二手]</li>
+    <li>backnotprop/pstack，<a href="https://github.com/backnotprop/pstack">源仓库</a>，2026 [一手]</li>
+    <li>原文引用的 <span class="t">principle-encode-lessons-in-structure</span> 技能（第 2 步前置动作）与 <span class="t">poteto-mode</span> 技能的 eval 手册（第 3 步盲化与评分规范）</li>
+  </ol>
+</section>
+
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>让规则可执行：no-prose 渐进实践指南</span>
+    <span class="copy">© 2026 研发中心</span>
+  </div>
+</footer>
+
+</body>
+</html>

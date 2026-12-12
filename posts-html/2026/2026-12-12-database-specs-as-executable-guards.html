@@ -1,0 +1,2646 @@
+<!DOCTYPE html>
+<!--
+  ════════════════════════════════════════════════════════════════════════════
+  ai-research-doc · 骨架模板（风格唯一来源）
+  ════════════════════════════════════════════════════════════════════════════
+  用法：不要手抄本文件。用 scripts/build_doc.py 从这里读骨架：
+      python3 scripts/build_doc.py out.html --title "..." --kicker "..." \
+              --lead "..." --date 2026-12-04 --sections ch01.html ch02.html
+  或（不想用脚本时）复制本文件，把 main 里那个「章节占位标记」逐段替换为章节内容。
+  ⚠ 骨架正文里那个占位标记必须恰好出现 1 次 —— 注释里也不要再写它，
+    否则字符串替换会命中多次、成品内容静默翻倍（build_doc.py 会断言拦截）。
+
+  三条铁律：
+    1. 只用本文件已定义的 class，不要自造类名。自造类名 = 风格漂移。
+    2. 只用 :root 里已定义的 CSS 变量取色，SVG 里 fill/stroke 显式写 hex
+       （hex 必须来自 references/html-contract.md 的配色表）。
+    3. 零外部依赖：不引 CDN 字体 / 图标库 / 图表库 / 图片外链。
+       字体走系统栈，图表手写 SVG，位图必须 base64 内嵌。
+  ════════════════════════════════════════════════════════════════════════════
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="七页数据库规范折成264行规则与18条可判定检查，配595行零依赖检查器、612条存量违规基线只减不增、71张表域归属与双方言骨架、唯一入口，让不合规建表被一条命令拦下；九个工件共1979行，照命令重跑即可逐字节复算。">
+<meta name="keywords" content="数据库规范, ddl-lint, 执行护栏, 存量棘轮, 静态检查, 零依赖">
+<meta name="author" content="军舰">
+<meta name="date" content="2026-12-12">
+<title>把数据库规范编译成执行护栏</title>
+<style>
+/* ═══════════════ 1. 设计令牌（唯一取色来源） ═══════════════ */
+:root{
+  /* 纸面与文字三级灰阶 —— 全部 ≥3.0 对比度（纸白底 #FBFAF7） */
+  --paper:#FBFAF7;      /* 页面底色 */
+  --card:#FFFFFF;       /* 卡片底色 */
+  --ink:#16181D;        /* ≈9.9  正文 / 标题 */
+  --ink2:#333941;       /* ≈4.2  导语 / 表头 / 图注强调 */
+  --ink3:#4A505A;       /* ≈3.0  图注 / meta / 来源 / 坐标轴标签 */
+  /* 线条 */
+  --line:#E3DFD6;       /* 常规描边 */
+  --line2:#EFEBE2;      /* 表格斑马纹 / 浅分隔 */
+  /* 语义色：原色只用于色块 / 底纹 / 描边 */
+  --amber:#B45309;  --green:#2E7D32;  --blue:#2F6FB0;
+  --teal:#0F766E;   --purple:#6D3FB5; --red:#B3261E;
+  /* 语义色的「文字版」：凡当文字用一律用 -t，确保小字 ≥3.0 */
+  --amber-t:#8F3F06; --green-t:#1B5820; --blue-t:#1F5288;
+  --teal-t:#0A5750;  --purple-t:#5A3099; --red-t:#8E1C16;
+  /* 语义浅底（airiness 靠浅底纹获得，不靠把字冲淡） */
+  --amberbg:#FBF1E4; --greenbg:#EAF4EA; --bluebg:#E9F1F9;
+  --tealbg:#E6F2F1;  --purplebg:#F0EAF9; --redbg:#FBEAE8;
+  /* 语义浅底的配套描边（= 浅底色压暗一档） */
+  --amberline:#EBD9BF; --greenline:#CFE3CF; --blueline:#CBDCEE;
+  --tealline:#C6DFDC;  --purpleline:#DCCEEF; --redline:#F0CFCB;
+  /* 尺度 */
+  --maxw:1060px; --radius:10px; --gap:24px;
+}
+
+/* ═══════════════ 2. 基础排版 ═══════════════ */
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font:16px/1.75 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",
+       "PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  /* 全局兜底：防止长 token 撑破页面（坑 #12） */
+  overflow-wrap:break-word;
+}
+.wrap{max-width:var(--maxw); margin:0 auto; padding:0 24px}
+h1,h2,h3,h4{line-height:1.35; margin:0 0 .5em; font-weight:650; letter-spacing:-.01em}
+h1{font-size:34px}
+h2{font-size:25px}
+h3{font-size:19px}
+h4{font-size:16px}
+p{margin:0 0 1em}
+a{color:var(--blue-t); text-decoration:none; border-bottom:1px solid var(--line)}
+a:hover{border-bottom-color:var(--blue-t)}
+strong{font-weight:650}
+ul,ol{margin:0 0 1em; padding-left:1.4em}
+li{margin:.3em 0}
+hr{border:0; border-top:1px solid var(--line); margin:32px 0}
+
+/* 行内代码 / 代码块：绝不加 white-space:nowrap（坑 #12） */
+code{
+  font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--line2); padding:1px 5px; border-radius:4px;
+  overflow-wrap:anywhere;
+}
+pre{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:14px 16px; overflow-x:auto; margin:0 0 1em;
+}
+pre code{background:none; padding:0; font-size:13.5px; line-height:1.65}
+
+/* ═══════════════ 3. 页首（hero） ═══════════════ */
+header.hero{padding:64px 0 36px; border-bottom:1px solid var(--line)}
+.kicker{
+  font-size:12.5px; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--amber-t); font-weight:650; margin:0 0 14px;
+}
+header.hero h1{margin:0 0 16px; max-width:22em}
+.lead{font-size:18px; color:var(--ink2); margin:0 0 20px; max-width:44em}
+.meta{font-size:13px; color:var(--ink3); display:flex; flex-wrap:wrap; gap:6px 18px}
+.meta span::before{content:"·"; margin-right:18px; color:var(--line)}
+.meta span:first-child::before{content:none; margin:0}
+
+/* ═══════════════ 4. 粘性目录 ═══════════════ */
+nav{
+  position:sticky; top:0; z-index:20;
+  background:rgba(251,250,247,.92); backdrop-filter:saturate(1.4) blur(8px);
+  border-bottom:1px solid var(--line);
+}
+nav .wrap{display:flex; gap:4px; overflow-x:auto; padding-top:8px; padding-bottom:8px}
+nav a{
+  flex:0 0 auto; font-size:13.5px; color:var(--ink2);
+  padding:5px 10px; border-radius:6px; border:0; white-space:nowrap;
+}
+nav a:hover{background:var(--line2); color:var(--ink)}
+/* 锚点跳转留白：否则标题被粘性导航压住（坑 #15） */
+section{scroll-margin-top:24px}
+
+/* ═══════════════ 5. 章节 ═══════════════ */
+main{padding:8px 0 72px}
+section{padding:60px 0 0}
+section>h2{display:flex; align-items:baseline; gap:12px; margin-bottom:20px}
+section>h2 .num{
+  font-size:13px; font-weight:700; letter-spacing:.06em;
+  color:var(--amber-t); flex:0 0 auto;
+}
+.sub{font-size:14.5px; color:var(--ink3); margin:-10px 0 22px}
+
+/* ═══════════════ 6. 卡片与栅格（子项必须 min-width:0，坑 #10） ═══════════════ */
+.card{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:20px 22px; margin:0 0 var(--gap); min-width:0;
+}
+.card>h3,.card>h4{margin-top:0}
+.card>:last-child{margin-bottom:0}
+.grid2,.grid3{display:grid; gap:var(--gap); margin:0 0 var(--gap)}
+.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid2>*,.grid3>*,.axis>div{min-width:0}
+@media(max-width:860px){ .grid2,.grid3{grid-template-columns:minmax(0,1fr)} }
+
+/* 语义底纹卡片：底色用 *bg，描边用 *line，标题文字用 *-t */
+.card.amber{background:var(--amberbg); border-color:var(--amberline)}
+.card.green{background:var(--greenbg); border-color:var(--greenline)}
+.card.blue{background:var(--bluebg);  border-color:var(--blueline)}
+.card.teal{background:var(--tealbg);  border-color:var(--tealline)}
+.card.purple{background:var(--purplebg); border-color:var(--purpleline)}
+.card.red{background:var(--redbg);   border-color:var(--redline)}
+.card.amber h3,.card.amber h4{color:var(--amber-t)}
+.card.green h3,.card.green h4{color:var(--green-t)}
+.card.blue h3,.card.blue h4{color:var(--blue-t)}
+.card.teal h3,.card.teal h4{color:var(--teal-t)}
+.card.purple h3,.card.purple h4{color:var(--purple-t)}
+.card.red h3,.card.red h4{color:var(--red-t)}
+
+/* 结论框（每章末尾的判断） */
+.verdict{
+  border-left:3px solid var(--amber); background:var(--amberbg);
+  border-radius:0 var(--radius) var(--radius) 0;
+  padding:16px 20px; margin:20px 0 0;
+}
+.verdict h4{color:var(--amber-t); margin:0 0 6px; font-size:15px}
+.verdict p:last-child{margin-bottom:0}
+
+/* 提示框（中性） */
+.callout{
+  border:1px dashed var(--line); border-radius:var(--radius);
+  padding:14px 18px; margin:0 0 var(--gap); color:var(--ink2); font-size:15px;
+}
+.callout>:last-child{margin-bottom:0}
+
+/* ═══════════════ 7. 数据元件 ═══════════════ */
+.stat{display:flex; flex-direction:column; gap:2px; min-width:0}
+.stat .v{font-size:30px; font-weight:700; line-height:1.15; color:var(--ink)}
+.stat .u{font-size:12.5px; color:var(--ink3)}
+.tag,.pill{
+  display:inline-block; font-size:11.5px; font-weight:600; line-height:1;
+  padding:4px 8px; border-radius:999px; margin:0 4px 4px 0;
+  background:var(--line2); color:var(--ink2);
+}
+.tag.amber{background:var(--amberbg); color:var(--amber-t)}
+.tag.green{background:var(--greenbg); color:var(--green-t)}
+.tag.blue{background:var(--bluebg);  color:var(--blue-t)}
+.tag.teal{background:var(--tealbg);  color:var(--teal-t)}
+.tag.purple{background:var(--purplebg); color:var(--purple-t)}
+.tag.red{background:var(--redbg);   color:var(--red-t)}
+
+/* 键值表（紧凑事实列表） */
+.kv{display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:0 0 1em; font-size:15px}
+.kv dt{color:var(--ink3); white-space:nowrap}
+.kv dd{margin:0; min-width:0}
+
+/* 步骤条（上手路径 / 落地顺序） */
+.steps{list-style:none; padding:0; margin:0 0 var(--gap); counter-reset:st}
+.steps>li{
+  position:relative; padding:0 0 18px 38px; margin:0;
+  border-left:1px solid var(--line); counter-increment:st;
+}
+.steps>li:last-child{border-left-color:transparent; padding-bottom:0}
+.steps>li::before{
+  content:counter(st); position:absolute; left:-13px; top:0;
+  width:26px; height:26px; border-radius:50%;
+  background:var(--card); border:1px solid var(--line);
+  color:var(--amber-t); font-size:12.5px; font-weight:700;
+  display:flex; align-items:center; justify-content:center;
+}
+.steps>li>b{display:block; margin-bottom:2px}
+
+/* ═══════════════ 8. 表格 ═══════════════ */
+.tw{overflow-x:auto; margin:0 0 var(--gap)}   /* 表内横向滚动是设计内的 */
+table{width:100%; border-collapse:collapse; font-size:14.5px; background:var(--card)}
+caption{caption-side:top; text-align:left; font-size:13px; color:var(--ink3); padding-bottom:8px}
+th,td{padding:9px 12px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top}
+thead th{
+  font-size:12.5px; letter-spacing:.04em; color:var(--ink2);
+  border-bottom:1.5px solid var(--ink3); white-space:nowrap;
+}
+tbody tr:nth-child(even){background:var(--line2)}
+td.num,th.num{text-align:right; font-variant-numeric:tabular-nums}
+/* 窄屏：表格转块级横向滚动，绝不允许撑破页面（坑 #10 / [C]） */
+@media(max-width:760px){ table{display:block; overflow-x:auto} }
+
+/* ═══════════════ 9. 图表（手写 SVG） ═══════════════ */
+figure{margin:0 0 32px; min-width:0}
+.fig-box{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:16px; overflow-x:auto; min-width:0;
+}
+.fig-box svg{display:block; width:100%; height:auto; min-width:600px}
+figcaption{font-size:13px; color:var(--ink3); margin-top:10px; line-height:1.6}
+figcaption b{color:var(--ink2); font-weight:650}
+/* 位图（仅在无法用 SVG 表达时使用，必须 base64 内嵌） */
+figure img{display:block; max-width:100%; height:auto; border-radius:6px; margin:0 auto}
+
+/* ═══════════════ 10. 来源与页脚 ═══════════════ */
+.src{font-size:13px; color:var(--ink3); margin:6px 0 0}
+.src a{color:var(--ink3); border-bottom-color:var(--line)}
+ol.refs{font-size:13.5px; color:var(--ink2); padding-left:1.6em}
+ol.refs li{margin:.45em 0}
+ol.refs .t{color:var(--ink3)}
+footer{
+  border-top:1px solid var(--line); padding:28px 0 56px;
+  font-size:13px; color:var(--ink3);
+}
+footer .wrap{display:flex; flex-wrap:wrap; gap:8px 24px; justify-content:space-between}
+footer .copy{white-space:nowrap}   /* 版权行不折行，避免「© 2026」与主体被拆开 */
+
+/* ═══════════════ 11. 打印 ═══════════════ */
+@media print{
+  nav{display:none}
+  section{padding-top:28px; break-inside:avoid}
+  figure,.card,.verdict{break-inside:avoid}
+  body{background:#fff}
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="kicker">工程实践</p>
+    <h1>把数据库规范编译成执行护栏</h1>
+    <p class="lead">数据库规范落地的分水岭不在条款写得多细，而在不合规的建表语句能不能被一条命令拦下。九个工件收录全文：规则投影、零依赖检查器、存量基线、双方言骨架与唯一入口，共 1,979 行，可逐字节复算。</p>
+    <div class="meta">
+      <span>2026-12-12</span>
+      <span>军舰</span>
+      <span>规范 → 规则 → 检查 → 退出码</span>
+      <span>单文件 HTML · 零外部依赖</span>
+    </div>
+  </div>
+</header>
+
+<nav>
+  <div class="wrap">
+    <!-- 目录项由 build_doc.py 从各章节的 data-nav 自动生成；手写时按需增删 -->
+    <!--NAV_START-->
+    <a href="#s01">01 摘要</a>
+    <a href="#s02">02 目录结构</a>
+    <a href="#s03">03 规则投影</a>
+    <a href="#s04">04 检查器</a>
+    <a href="#s05">05 参考骨架</a>
+    <a href="#s06">06 基线数据</a>
+    <a href="#s07">07 入口与说明</a>
+    <a href="#s08">08 维护规则</a>
+    <!--NAV_END-->
+  </div>
+</nav>
+
+<main>
+<div class="wrap">
+
+<section id="s01" data-nav="摘要">
+  <h2><span class="num">01</span>摘要</h2>
+  <p class="sub">这九份文件各自解决什么问题，按什么顺序读。</p>
+
+  <p>这批工件不是「数据库设计文档」，是<strong>让智能体写不出不合规建表语句的护栏</strong>。规范 V1.2 是七页 PDF，人和智能体都读得懂，但读完照样会写错——因为没有一次判断会把错误变成红字。工件的价值全在这里：把「应该」翻译成「不通过」。</p>
+
+  <div class="grid3">
+    <div class="card"><div class="stat"><span class="v">18</span><span class="u">条可判定规则</span></div><p>从七页规范里折出来，全部静态可判</p></div>
+    <div class="card"><div class="stat"><span class="v">612</span><span class="u">条存量违规冻结</span></div><p>既有 71 张表一次性封存，只减不增</p></div>
+    <div class="card"><div class="stat"><span class="v">84</span><span class="u">KB 纯文本工件</span></div><p>零依赖，不需要装任何库</p></div>
+  </div>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 300" role="img" aria-label="工件数据流：规范经规则文件与检查器，由唯一入口驱动，最终服务 CI、人与智能体">
+        <rect x="36" y="96" width="152" height="72" rx="8" fill="#FFFFFF" stroke="#E3DFD6"/>
+        <text x="112" y="126" text-anchor="middle" font-size="13" fill="#16181D">规范 V1.2</text>
+        <text x="112" y="148" text-anchor="middle" font-size="11" fill="#4A505A">7 页 PDF</text>
+
+        <rect x="220" y="96" width="152" height="72" rx="8" fill="#FBF1E4" stroke="#EBD9BF"/>
+        <text x="296" y="126" text-anchor="middle" font-size="13" fill="#16181D">rules.json</text>
+        <text x="296" y="148" text-anchor="middle" font-size="11" fill="#8F3F06">264 行规则</text>
+
+        <rect x="404" y="96" width="152" height="72" rx="8" fill="#E9F1F9" stroke="#CBDCEE"/>
+        <text x="480" y="126" text-anchor="middle" font-size="13" fill="#16181D">lint_sql.py</text>
+        <text x="480" y="148" text-anchor="middle" font-size="11" fill="#1F5288">18 条判定</text>
+
+        <rect x="588" y="96" width="152" height="72" rx="8" fill="#E6F2F1" stroke="#C6DFDC"/>
+        <text x="664" y="126" text-anchor="middle" font-size="13" fill="#16181D">check.sh</text>
+        <text x="664" y="148" text-anchor="middle" font-size="11" fill="#0A5750">四步唯一入口</text>
+
+        <rect x="772" y="96" width="152" height="72" rx="8" fill="#FFFFFF" stroke="#E3DFD6"/>
+        <text x="848" y="126" text-anchor="middle" font-size="13" fill="#16181D">消费者</text>
+        <text x="848" y="148" text-anchor="middle" font-size="11" fill="#4A505A">CI / 人 / 智能体</text>
+
+        <rect x="404" y="196" width="152" height="52" rx="8" fill="#FFFFFF" stroke="#E3DFD6" stroke-dasharray="4 3"/>
+        <text x="480" y="227" text-anchor="middle" font-size="12" fill="#333941">baseline.json</text>
+        <line x1="480" y1="194" x2="480" y2="172" stroke="#4A505A" stroke-width="1.2"/>
+        <polygon points="480,168 476,176 484,176" fill="#4A505A"/>
+
+        <line x1="190" y1="132" x2="216" y2="132" stroke="#4A505A" stroke-width="1.2"/>
+        <polygon points="220,132 212,128 212,136" fill="#4A505A"/>
+        <line x1="374" y1="132" x2="400" y2="132" stroke="#4A505A" stroke-width="1.2"/>
+        <polygon points="404,132 396,128 396,136" fill="#4A505A"/>
+        <line x1="558" y1="132" x2="584" y2="132" stroke="#4A505A" stroke-width="1.2"/>
+        <polygon points="588,132 580,128 580,136" fill="#4A505A"/>
+        <line x1="742" y1="132" x2="768" y2="132" stroke="#4A505A" stroke-width="1.2"/>
+        <polygon points="772,132 764,128 764,136" fill="#4A505A"/>
+
+        <text x="36" y="276" font-size="11" fill="#4A505A">基线是可选输入：不带 --baseline 时退化为「全量零容忍」，用于文档里已经合口径的新工程。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 1 · 工件数据流。</b>规范只能通过 rules.json 影响判断，检查器不接受任何口头豁免；基线是可拆卸的一层，只负责让存量不挡新活。</figcaption>
+  </figure>
+
+  <p>阅读顺序有讲究，误序会让人以为这套东西很重：</p>
+  <ol class="steps">
+    <li><b>先读 02 目录结构</b>拿到九份文件的全貌与各自的可变程度，别一上来读 595 行 Python。</li>
+    <li><b>再读 03 规则投影</b>看七页规范被折成哪些键——这是唯一需要甲方确认口径的地方（Q1 命名层级）。</li>
+    <li><b>然后 04 检查器</b>看规则怎么变成退出码，重点在「棘轮」而不是「规则」。</li>
+    <li><b>05—07 是全文</b>：骨架、基线数据、入口与说明，改表时当字典查，不必通读。</li>
+    <li><b>最后 08 复算与指纹</b>：任何数字可疑，照那三条命令重跑一遍。</li>
+  </ol>
+
+  <div class="verdict"><h4>本章判断</h4><p>九份文件里真正需要人维护的只有两份——<code>rules.json</code>（规范变了才改）和 <code>domain-map.json</code>（表变了才改）。其余七份是派生品或冻结数据，改动必须伴随重算。</p></div>
+</section>
+
+<section id="s02" data-nav="目录结构">
+  <h2><span class="num">02</span>目录结构与文件清单</h2>
+  <p class="sub">九个文件、三层结构，以及每个文件的「可动性」。</p>
+
+  <p>目录刻意保持扁平：<code>db/</code> 放全部工件，<code>docs/</code> 放叙述性文档。没有 <code>src/</code>、<code>tests/</code>、<code>config/</code> 这些层次——工件总量不到一千行，分层只会让路径变长。</p>
+
+<pre><code>数据库设计规范/
+├── db/                              工件本体（可执行）
+│   ├── rules.json                   规范 1:1 投影（唯一需随规范更新）
+│   ├── lint_sql.py                  检查器（零依赖，可独立跑）
+│   ├── baseline.json                存量冻结（只减不增）
+│   ├── domain-map.json              71 张表的域归属登记
+│   ├── check.sh                     唯一入口（四步）
+│   ├── README.md                    工件说明与用法
+│   ├── sql/
+│   │   ├── prj_project.mysql.sql     参考骨架（MySQL 8 / 达梦兼容）
+│   │   └── prj_project.sqlite.sql    参考骨架（SQLite，已实跑）
+│   └── reports/
+│       └── baseline-audit-2026-12-12.md   存量审计报告
+└── docs/
+    ├── 数据库物理模型AI原生落地方案V1.0.md   方案正文
+    └── 数据库设计规范工件清单与全文.html       本文档（快照）
+</code></pre>
+
+  <div class="tw">
+  <table>
+    <thead><tr><th>文件</th><th class="num">行</th><th class="num">字节</th><th>角色</th><th>什么情况才改它</th></tr></thead>
+    <tbody>
+      <tr><td><code>rules.json</code></td><td class="num">264</td><td class="num">6,325</td><td>规则的唯一真源</td><td>规范出新版、口径 Q1 定稿</td></tr>
+      <tr><td><code>lint_sql.py</code></td><td class="num">595</td><td class="num">25,513</td><td>判定逻辑</td><td>新增一条可判定规则</td></tr>
+      <tr><td><code>baseline.json</code></td><td class="num">637</td><td class="num">21,869</td><td>存量豁免</td><td>存量收敛后重算（只减不增）</td></tr>
+      <tr><td><code>domain-map.json</code></td><td class="num">93</td><td class="num">8,488</td><td>表名映射</td><td>表新增、域归属变更</td></tr>
+      <tr><td><code>check.sh</code></td><td class="num">42</td><td class="num">1,768</td><td>唯一入口</td><td>增加检查步骤</td></tr>
+      <tr><td><code>README.md</code></td><td class="num">67</td><td class="num">3,906</td><td>人读的说明</td><td>用法变化</td></tr>
+      <tr><td><code>sql/prj_project.mysql.sql</code></td><td class="num">42</td><td class="num">3,569</td><td>MySQL 骨架</td><td>规范条款变化时同步</td></tr>
+      <tr><td><code>sql/prj_project.sqlite.sql</code></td><td class="num">48</td><td class="num">3,625</td><td>SQLite 骨架</td><td>同上</td></tr>
+      <tr><td><code>reports/baseline-audit-2026-12-12.md</code></td><td class="num">191</td><td class="num">10,481</td><td>审计底稿</td><td>重算基线后重生成</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 372" role="img" aria-label="九个工件的行数对比条形图">
+        <text x="180" y="44" text-anchor="end" font-size="13" fill="#16181D">baseline.json</text>
+        <rect x="196" y="30" width="520" height="20" rx="3" fill="#2F6FB0"/>
+        <text x="724" y="44" text-anchor="start" font-size="12" fill="#4A505A">637 行</text>
+
+        <text x="180" y="78" text-anchor="end" font-size="13" fill="#16181D">lint_sql.py</text>
+        <rect x="196" y="64" width="486" height="20" rx="3" fill="#2F6FB0"/>
+        <text x="690" y="78" text-anchor="start" font-size="12" fill="#4A505A">595 行</text>
+
+        <text x="180" y="112" text-anchor="end" font-size="13" fill="#16181D">rules.json</text>
+        <rect x="196" y="98" width="215" height="20" rx="3" fill="#B45309"/>
+        <text x="419" y="112" text-anchor="start" font-size="12" fill="#4A505A">264 行</text>
+
+        <text x="180" y="146" text-anchor="end" font-size="13" fill="#16181D">审计报告</text>
+        <rect x="196" y="132" width="156" height="20" rx="3" fill="#0F766E"/>
+        <text x="360" y="146" text-anchor="start" font-size="12" fill="#4A505A">191 行</text>
+
+        <text x="180" y="180" text-anchor="end" font-size="13" fill="#16181D">domain-map.json</text>
+        <rect x="196" y="166" width="76" height="20" rx="3" fill="#B45309"/>
+        <text x="280" y="180" text-anchor="start" font-size="12" fill="#4A505A">93 行</text>
+
+        <text x="180" y="214" text-anchor="end" font-size="13" fill="#16181D">README.md</text>
+        <rect x="196" y="200" width="55" height="20" rx="3" fill="#4A505A"/>
+        <text x="259" y="214" text-anchor="start" font-size="12" fill="#4A505A">67 行</text>
+
+        <text x="180" y="248" text-anchor="end" font-size="13" fill="#16181D">sqlite 骨架</text>
+        <rect x="196" y="234" width="39" height="20" rx="3" fill="#4A505A"/>
+        <text x="243" y="248" text-anchor="start" font-size="12" fill="#4A505A">48 行</text>
+
+        <text x="180" y="282" text-anchor="end" font-size="13" fill="#16181D">mysql 骨架</text>
+        <rect x="196" y="268" width="34" height="20" rx="3" fill="#4A505A"/>
+        <text x="238" y="282" text-anchor="start" font-size="12" fill="#4A505A">42 行</text>
+
+        <text x="180" y="316" text-anchor="end" font-size="13" fill="#16181D">check.sh</text>
+        <rect x="196" y="302" width="34" height="20" rx="3" fill="#0F766E"/>
+        <text x="238" y="316" text-anchor="start" font-size="12" fill="#4A505A">42 行</text>
+
+        <text x="196" y="350" font-size="11" fill="#4A505A">横轴：行数（基线 637 行 = 满格）；蓝色为机器数据与判定逻辑，琥珀为规则，青色为入口与报告。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 2 · 九份工件的行数。</b>体量集中在「冻结数据 + 判定逻辑」两处，合计 1,232 行占 62%；其余七份 747 行，说明这套护栏的复杂度在数据而不在代码。</figcaption>
+  </figure>
+
+  <div class="callout"><p><b>关于 <code>.DS_Store</code></b>：macOS 在目录里留下的 Finder 缓存，不属于工件，已清理。若之后又出现，不要提交。</p></div>
+
+  <div class="verdict"><h4>本章判断</h4><p>判断一个文件该不该改，标准不是「它看起来对不对」，而是「它的上游变了没有」。<code>rules.json</code> 的上游是规范，<code>domain-map.json</code> 的上游是表清单，其余七个的上游都是这两个。</p></div>
+</section>
+
+<section id="s03" data-nav="规则投影">
+  <h2><span class="num">03</span>规则投影</h2>
+  <p class="sub">七页 PDF 折成 264 行 JSON，折了什么、没折什么。</p>
+
+  <p>投影的原则只有一条：<strong>只挂机器判得了的条款</strong>。规范里约一半内容（枚举取值、索引是否匹配真实查询、敏感字段加密方式）静态判不了，硬写成规则只会产生假阳性，人一旦学会忽略告警，整套检查就废了。</p>
+
+  <p>所以 <code>rules.json</code> 里有三个必须一起看的部分：<code>domains</code>（九个一级主题域码）、<code>table</code>/<code>column</code>/<code>index</code>（命名与类型的硬约束）、<code>proxy.coverage</code>（<strong>没挂的条款及其理由</strong>）。第三部分是这份文件里最容易被忽略、却最能防止「以为全查了」的一节。</p>
+
+  <p>两种命名口径也在这里：<code>max_underscores</code> 是规范 2.1 的字面值 2，<code>max_underscores_relaxed</code> 是 4。前者让 29 个目标表名不合格，后者 0 个——这个差异是本方案唯一需要评审会拍板的技术问题（方案 §6 Q1）。</p>
+
+  <p class="src">全文如下　<code>db/rules.json</code>　264 行 / 6,325 字节　sha256 前 12 位 <code>9741d7c7f82c</code></p>
+<pre><code>{
+  &quot;$schema&quot;: &quot;./rules.schema.json&quot;,
+  &quot;spec&quot;: {
+    &quot;title&quot;: &quot;公司新一代运营管理数字化系统 数据库物理模型设计规范&quot;,
+    &quot;version&quot;: &quot;V1.2&quot;,
+    &quot;date&quot;: &quot;2026-12-11&quot;,
+    &quot;source&quot;: &quot;公司新一代运营管理数字化系统数据库物理模型设计规范_V1.2.pdf&quot;
+  },
+  &quot;proxy&quot;: {
+    &quot;note&quot;: &quot;本文件是规范的机器可读投影。规范原文与本文冲突时以规范原文为准；本文的每条规则都回指规范章节，改规范必须同步改这里，否则 lint 会与规范漂移。&quot;,
+    &quot;coverage&quot;: &quot;只挂载『可被 DDL 静态判定』的条款。注释取值含义、查询模式、低峰期执行等需人或运行时判断的条款在 plan 文档中另行约定。&quot;
+  },
+  &quot;domains&quot;: {
+    &quot;hr&quot;: {
+      &quot;name&quot;: &quot;人员域&quot;,
+      &quot;cim&quot;: &quot;HUMAN_RESOURCE&quot;
+    },
+    &quot;prj&quot;: {
+      &quot;name&quot;: &quot;项目域&quot;,
+      &quot;cim&quot;: &quot;PROJECT&quot;
+    },
+    &quot;devops&quot;: {
+      &quot;name&quot;: &quot;研发运营域&quot;,
+      &quot;cim&quot;: &quot;DEVELOPMENT_AND_OPERATIONS&quot;
+    },
+    &quot;public&quot;: {
+      &quot;name&quot;: &quot;公共域&quot;,
+      &quot;cim&quot;: &quot;PUBLIC&quot;
+    },
+    &quot;contract&quot;: {
+      &quot;name&quot;: &quot;合同域&quot;,
+      &quot;cim&quot;: &quot;SALES_CONTRACT&quot;
+    },
+    &quot;mktg&quot;: {
+      &quot;name&quot;: &quot;市场营销域&quot;,
+      &quot;cim&quot;: &quot;MARKETING&quot;
+    },
+    &quot;mat&quot;: {
+      &quot;name&quot;: &quot;物资域&quot;,
+      &quot;cim&quot;: &quot;MATERIAL&quot;
+    },
+    &quot;fin&quot;: {
+      &quot;name&quot;: &quot;财务域&quot;,
+      &quot;cim&quot;: &quot;FINANCE&quot;
+    },
+    &quot;ast&quot;: {
+      &quot;name&quot;: &quot;资产域&quot;,
+      &quot;cim&quot;: &quot;ASSET&quot;
+    }
+  },
+  &quot;table&quot;: {
+    &quot;max_length&quot;: 30,
+    &quot;charset&quot;: &quot;^[a-z][a-z0-9_]*$&quot;,
+    &quot;max_underscores&quot;: 2,
+    &quot;max_underscores_relaxed&quot;: 4,
+    &quot;max_underscores_note&quot;: &quot;严格值 2 出自规范 2.1『实体各词汇编码直接连写』；relaxed 4 是为『域_实体词1_实体词2_[后缀]』留出的口径，需甲方确认后启用（见方案 §6 待确认 Q1）。&quot;,
+    &quot;rel_extra_underscore&quot;: true,
+    &quot;rel_extra_underscore_note&quot;: &quot;关系表按表2-1 是 {实体A}_{实体B}_rel（A 已带域前缀），必然多一层下划线，故 _rel 放宽到 3 个。&quot;,
+    &quot;suffixes&quot;: [
+      &quot;cfg&quot;,
+      &quot;rel&quot;,
+      &quot;log&quot;,
+      &quot;his&quot;,
+      &quot;tmp&quot;
+    ],
+    &quot;backup_suffix_pattern&quot;: &quot;_bak_[0-9]{8}$&quot;,
+    &quot;reserved_words&quot;: [
+      &quot;add&quot;,
+      &quot;all&quot;,
+      &quot;alter&quot;,
+      &quot;and&quot;,
+      &quot;as&quot;,
+      &quot;asc&quot;,
+      &quot;between&quot;,
+      &quot;by&quot;,
+      &quot;case&quot;,
+      &quot;check&quot;,
+      &quot;column&quot;,
+      &quot;constraint&quot;,
+      &quot;create&quot;,
+      &quot;cross&quot;,
+      &quot;current_date&quot;,
+      &quot;current_time&quot;,
+      &quot;database&quot;,
+      &quot;default&quot;,
+      &quot;delete&quot;,
+      &quot;desc&quot;,
+      &quot;distinct&quot;,
+      &quot;drop&quot;,
+      &quot;else&quot;,
+      &quot;exists&quot;,
+      &quot;false&quot;,
+      &quot;for&quot;,
+      &quot;foreign&quot;,
+      &quot;from&quot;,
+      &quot;full&quot;,
+      &quot;group&quot;,
+      &quot;having&quot;,
+      &quot;in&quot;,
+      &quot;index&quot;,
+      &quot;inner&quot;,
+      &quot;insert&quot;,
+      &quot;interval&quot;,
+      &quot;into&quot;,
+      &quot;is&quot;,
+      &quot;join&quot;,
+      &quot;key&quot;,
+      &quot;keys&quot;,
+      &quot;left&quot;,
+      &quot;like&quot;,
+      &quot;limit&quot;,
+      &quot;lock&quot;,
+      &quot;match&quot;,
+      &quot;natural&quot;,
+      &quot;not&quot;,
+      &quot;null&quot;,
+      &quot;on&quot;,
+      &quot;or&quot;,
+      &quot;order&quot;,
+      &quot;outer&quot;,
+      &quot;primary&quot;,
+      &quot;range&quot;,
+      &quot;rank&quot;,
+      &quot;references&quot;,
+      &quot;regexp&quot;,
+      &quot;right&quot;,
+      &quot;row&quot;,
+      &quot;rows&quot;,
+      &quot;select&quot;,
+      &quot;set&quot;,
+      &quot;table&quot;,
+      &quot;then&quot;,
+      &quot;to&quot;,
+      &quot;true&quot;,
+      &quot;union&quot;,
+      &quot;unique&quot;,
+      &quot;update&quot;,
+      &quot;usage&quot;,
+      &quot;user&quot;,
+      &quot;using&quot;,
+      &quot;values&quot;,
+      &quot;when&quot;,
+      &quot;where&quot;,
+      &quot;with&quot;
+    ]
+  },
+  &quot;column&quot;: {
+    &quot;max_length&quot;: 30,
+    &quot;charset&quot;: &quot;^[a-z][a-z0-9_]*$&quot;,
+    &quot;boolean_prefix&quot;: &quot;is_&quot;,
+    &quot;time_suffixes&quot;: [
+      &quot;_time&quot;,
+      &quot;_date&quot;
+    ],
+    &quot;forbidden_names&quot;: [
+      &quot;col1&quot;,
+      &quot;col2&quot;,
+      &quot;f_a&quot;,
+      &quot;f_b&quot;,
+      &quot;field1&quot;,
+      &quot;tmp&quot;,
+      &quot;temp&quot;,
+      &quot;data&quot;,
+      &quot;value&quot;,
+      &quot;flag&quot;
+    ],
+    &quot;common_fields&quot;: {
+      &quot;required&quot;: [
+        {
+          &quot;name&quot;: &quot;create_time&quot;,
+          &quot;type&quot;: &quot;DATETIME&quot;
+        },
+        {
+          &quot;name&quot;: &quot;update_time&quot;,
+          &quot;type&quot;: &quot;DATETIME&quot;
+        },
+        {
+          &quot;name&quot;: &quot;create_by&quot;,
+          &quot;type&quot;: &quot;VARCHAR(64)&quot;
+        },
+        {
+          &quot;name&quot;: &quot;update_by&quot;,
+          &quot;type&quot;: &quot;VARCHAR(64)&quot;
+        },
+        {
+          &quot;name&quot;: &quot;version&quot;,
+          &quot;type&quot;: &quot;INT&quot;
+        }
+      ]
+    }
+  },
+  &quot;primary_key&quot;: {
+    &quot;required&quot;: true,
+    &quot;column_pattern&quot;: &quot;^([a-z][a-z0-9_]*_id|id)$&quot;,
+    &quot;type&quot;: &quot;BIGINT UNSIGNED&quot;,
+    &quot;business_field_allowed&quot;: false
+  },
+  &quot;types&quot;: {
+    &quot;money_name_pattern&quot;: &quot;(amount|amt|cost|budget|price|fee|money|salary|tax|total|subtotal|balance|payment|pay|income|expense|charge|deposit|profit|revenue)&quot;,
+    &quot;money_type&quot;: &quot;DECIMAL(18,2)&quot;,
+    &quot;money_forbidden_types&quot;: [
+      &quot;FLOAT&quot;,
+      &quot;DOUBLE&quot;,
+      &quot;REAL&quot;,
+      &quot;FLOAT4&quot;,
+      &quot;FLOAT8&quot;
+    ],
+    &quot;datetime_type&quot;: &quot;DATETIME&quot;,
+    &quot;date_type&quot;: &quot;DATE&quot;,
+    &quot;enum_types&quot;: [
+      &quot;TINYINT&quot;,
+      &quot;CHAR&quot;
+    ],
+    &quot;forbidden_types&quot;: [
+      &quot;TEXT&quot;
+    ],
+    &quot;forbidden_types_note&quot;: &quot;TEXT 是最弱约束：允许建但会记账，需在表注释写明理由（规范 2.4『大文本用 TEXT 但应尽量避免』）。&quot;
+  },
+  &quot;index&quot;: {
+    &quot;unique_prefix&quot;: &quot;uk_&quot;,
+    &quot;normal_prefix&quot;: &quot;idx_&quot;,
+    &quot;max_per_table&quot;: 6,
+    &quot;max_columns&quot;: 5,
+    &quot;low_selectivity_forbidden&quot;: [
+      &quot;status&quot;,
+      &quot;state&quot;,
+      &quot;is_deleted&quot;,
+      &quot;type&quot;,
+      &quot;kind&quot;,
+      &quot;level&quot;,
+      &quot;sort&quot;,
+      &quot;version&quot;
+    ],
+    &quot;low_selectivity_note&quot;: &quot;规范 2.3『禁止在低区分度字段单独建索引』，仅当该字段是组合索引的非首列时不判违规。&quot;
+  },
+  &quot;migration&quot;: {
+    &quot;require_version_table&quot;: true,
+    &quot;require_rollback_script&quot;: true,
+    &quot;require_idempotent_ddl&quot;: true,
+    &quot;forbid_foreign_key&quot;: true
+  },
+  &quot;dialects&quot;: {
+    &quot;mysql&quot;: {
+      &quot;pk_type&quot;: &quot;BIGINT UNSIGNED&quot;,
+      &quot;datetime_type&quot;: &quot;DATETIME&quot;,
+      &quot;money_type&quot;: &quot;DECIMAL(18,2)&quot;,
+      &quot;enum_type&quot;: &quot;TINYINT&quot;,
+      &quot;bool_type&quot;: &quot;TINYINT(1)&quot;,
+      &quot;comment_syntax&quot;: &quot;COMMENT&quot;,
+      &quot;supports_fk&quot;: false
+    },
+    &quot;sqlite&quot;: {
+      &quot;pk_type&quot;: &quot;INTEGER&quot;,
+      &quot;datetime_type&quot;: &quot;TEXT&quot;,
+      &quot;money_type&quot;: &quot;INTEGER&quot;,
+      &quot;money_scale&quot;: 2,
+      &quot;money_note&quot;: &quot;SQLite 无 DECIMAL：金额以『分』为单位的 INTEGER 存（精度等价于 DECIMAL(18,2)），由 repository 层乘除 100；禁止 REAL —— SQLite 的 REAL 就是 IEEE754 双精度，等于规范明令禁止的 DOUBLE。&quot;,
+      &quot;enum_type&quot;: &quot;TEXT&quot;,
+      &quot;bool_type&quot;: &quot;INTEGER&quot;,
+      &quot;comment_syntax&quot;: &quot;inline-dash&quot;,
+      &quot;supports_fk&quot;: false
+    }
+  }
+}
+</code></pre>
+
+  <div class="verdict"><h4>本章判断</h4><p>规则文件的价值不在「写了多少条」，而在「漏掉的每一条都有白纸黑字的理由」。<code>proxy.coverage</code> 缺一条，就等于给了一个没人知道的盲区。</p></div>
+</section>
+
+<section id="s04" data-nav="检查器">
+  <h2><span class="num">04</span>检查器</h2>
+  <p class="sub">一个零依赖 Python 文件，怎么把 DDL 变成退出码。</p>
+
+  <p>595 行里真正难写的只有一段：<strong>解析 DDL 时按括号配平切列</strong>。因为 <code>DECIMAL(18,2)</code>、<code>CHECK (x IN (...))</code>、<code>COMMENT '含逗号,的注释'</code> 都会让「按逗号切」这种写法当场出错——而检查器一旦解析错，后面十八条规则全是错的。所以它不按逗号切，而是先找到最外层配对的右括号，再按顶层逗号切。</p>
+
+  <p>第二个设计是<strong>规则表驱动</strong>：<code>RULES</code> 字典把编号映射到严重度与说明，<code>add()</code> 只接收编号。这样加一条规则是「改 rules.json + 在 <code>lint</code> 里加一段判定」，不需要动任何输出格式或退出码逻辑。</p>
+
+  <p>第三个是<strong>棘轮</strong>：<code>--write-baseline</code> 把当前全部违规落成 <code>allow</code> 键（表名+列名+规则号的有序元组），<code>--ratchet</code> 时只报不在 allow 里的。这是让 71 张存量表能活下去的唯一办法——否则第一次跑就是 612 条红字，团队会直接把检查关掉。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 240" role="img" aria-label="检查器五步执行链路">
+        <rect x="40" y="70" width="148" height="64" rx="8" fill="#FFFFFF" stroke="#E3DFD6"/>
+        <text x="114" y="98" text-anchor="middle" font-size="12" fill="#16181D">读输入</text>
+        <text x="114" y="118" text-anchor="middle" font-size="11" fill="#4A505A">.sql / schema.ts</text>
+
+        <rect x="224" y="70" width="148" height="64" rx="8" fill="#FFFFFF" stroke="#E3DFD6"/>
+        <text x="298" y="98" text-anchor="middle" font-size="12" fill="#16181D">配平切分</text>
+        <text x="298" y="118" text-anchor="middle" font-size="11" fill="#4A505A">括号 → 列 → 索引</text>
+
+        <rect x="408" y="70" width="148" height="64" rx="8" fill="#FBF1E4" stroke="#EBD9BF"/>
+        <text x="482" y="98" text-anchor="middle" font-size="12" fill="#16181D">18 条判定</text>
+        <text x="482" y="118" text-anchor="middle" font-size="11" fill="#8F3F06">error / warn</text>
+
+        <rect x="592" y="70" width="148" height="64" rx="8" fill="#E9F1F9" stroke="#CBDCEE"/>
+        <text x="666" y="98" text-anchor="middle" font-size="12" fill="#16181D">基线棘轮</text>
+        <text x="666" y="118" text-anchor="middle" font-size="11" fill="#1F5288">只报关外新增</text>
+
+        <rect x="776" y="70" width="148" height="64" rx="8" fill="#E6F2F1" stroke="#C6DFDC"/>
+        <text x="850" y="98" text-anchor="middle" font-size="12" fill="#16181D">退出码</text>
+        <text x="850" y="118" text-anchor="middle" font-size="11" fill="#0A5750">0 通过 / 1 阻断</text>
+
+        <line x1="190" y1="102" x2="216" y2="102" stroke="#4A505A" stroke-width="1.2"/>
+        <polygon points="220,102 212,98 212,106" fill="#4A505A"/>
+        <line x1="374" y1="102" x2="400" y2="102" stroke="#4A505A" stroke-width="1.2"/>
+        <polygon points="404,102 396,98 396,106" fill="#4A505A"/>
+        <line x1="558" y1="102" x2="584" y2="102" stroke="#4A505A" stroke-width="1.2"/>
+        <polygon points="588,102 580,98 580,106" fill="#4A505A"/>
+        <line x1="742" y1="102" x2="768" y2="102" stroke="#4A505A" stroke-width="1.2"/>
+        <polygon points="772,102 764,98 764,106" fill="#4A505A"/>
+
+        <text x="40" y="172" font-size="11" fill="#4A505A">第四步可拆掉：不带 --baseline 就是全量零容忍；带 --write-baseline 则重新冻结当前状态。</text>
+        <text x="40" y="194" font-size="11" fill="#4A505A">warn 不阻断退出码，但会计入汇总；--strict 之外没有第二种「忽略」通道。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 3 · 检查器五步。</b>难点在前两步（解析正确），价值在第四步（让存量不挡新活），出口只有一个退出码。</figcaption>
+  </figure>
+
+  <p class="src">全文如下　<code>db/lint_sql.py</code>　595 行 / 25,513 字节　sha256 前 12 位 <code>719b27e56b0c</code></p>
+<pre><code>#!/usr/bin/env python3
+&quot;&quot;&quot;DDL 规范检查器 —— 把《数据库物理模型设计规范 V1.2》变成一次会失败的检查。
+
+用法：
+    python3 db/lint_sql.py &lt;file.sql | file.ts | dir&gt; [选项]
+
+    --rules db/rules.json        规则表（默认取本文件同级 rules.json）
+    --dialect mysql|sqlite       目标方言（默认 mysql；规则里的类型期望随方言切换）
+    --baseline db/baseline.json  基线文件；配合 --ratchet 只拦新增违规
+    --ratchet                    棘轮模式：基线内的违规放行，新违规失败（退出码 1）
+    --write-baseline PATH        把当前全部违规写为基线（存量冻结用）
+    --json                       输出机器可读报告
+    --quiet                      只打印汇总，不列明细
+
+支持输入 `.sql`（MySQL / SQLite DDL）与 `.ts/.js`（从模板字符串里抽 CREATE TABLE / CREATE INDEX），
+所以既能检新写的迁移脚本，也能直接检既有 `lib/schema.ts`。
+
+零依赖，只需 Python 3.9+。
+&quot;&quot;&quot;
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+# ── 解析 ──────────────────────────────────────────────────────────────────────
+
+CREATE_TABLE_RE = re.compile(
+    r&quot;CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`\&quot;\[]?([A-Za-z0-9_]+)[`\&quot;\]]?\s*\(&quot;, re.I)
+CREATE_INDEX_RE = re.compile(
+    r&quot;CREATE\s+(UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?[`\&quot;\[]?([A-Za-z0-9_]+)[`\&quot;\]]?&quot;
+    r&quot;\s+ON\s+[`\&quot;\[]?([A-Za-z0-9_]+)[`\&quot;\]]?\s*\(([^)]*)\)&quot;, re.I)
+
+COLUMN_STOP_WORDS = {
+    &quot;NOT&quot;, &quot;NULL&quot;, &quot;DEFAULT&quot;, &quot;COMMENT&quot;, &quot;PRIMARY&quot;, &quot;UNIQUE&quot;, &quot;REFERENCES&quot;,
+    &quot;AUTO_INCREMENT&quot;, &quot;AUTOINCREMENT&quot;, &quot;COLLATE&quot;, &quot;CHECK&quot;, &quot;GENERATED&quot;, &quot;AS&quot;, &quot;ON&quot;,
+    &quot;CONSTRAINT&quot;, &quot;KEY&quot;,
+}
+CONSTRAINT_HEADS = (&quot;PRIMARY&quot;, &quot;UNIQUE&quot;, &quot;FOREIGN&quot;, &quot;CONSTRAINT&quot;, &quot;CHECK&quot;, &quot;KEY&quot;, &quot;INDEX&quot;, &quot;FULLTEXT&quot;)
+
+
+@dataclass
+class Column:
+    name: str
+    type: str
+    comment: str = &quot;&quot;
+    inline_pk: bool = False
+    inline_unique: bool = False
+    inline_fk: bool = False
+
+
+@dataclass
+class Table:
+    name: str
+    columns: list[Column] = field(default_factory=list)
+    pk_columns: list[str] = field(default_factory=list)
+    unique_constraints: list[list[str]] = field(default_factory=list)
+    inline_indexes: list[&quot;Index&quot;] = field(default_factory=list)
+    has_fk: bool = False
+    source: str = &quot;&quot;
+
+    def column(self, name: str) -&gt; Column | None:
+        for c in self.columns:
+            if c.name == name:
+                return c
+        return None
+
+
+@dataclass
+class Index:
+    name: str
+    table: str
+    columns: list[str]
+    unique: bool
+    source: str = &quot;&quot;
+
+
+def _split_top_level(body: str) -&gt; list[str]:
+    &quot;&quot;&quot;按顶层逗号切分建表体，忽略括号内与引号内的逗号。&quot;&quot;&quot;
+    items, buf, depth, quote = [], [], 0, &quot;&quot;
+    for ch in body:
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = &quot;&quot;
+            continue
+        if ch in &quot;&#x27;\&quot;`&quot;:
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch == &quot;(&quot;:
+            depth += 1
+        elif ch == &quot;)&quot;:
+            depth -= 1
+        if ch == &quot;,&quot; and depth == 0:
+            items.append(&quot;&quot;.join(buf).strip())
+            buf = []
+            continue
+        buf.append(ch)
+    if &quot;&quot;.join(buf).strip():
+        items.append(&quot;&quot;.join(buf).strip())
+    return [i for i in items if i]
+
+
+def _matching_paren(text: str, start: int) -&gt; int:
+    depth = 0
+    for pos in range(start, len(text)):
+        if text[pos] == &quot;(&quot;:
+            depth += 1
+        elif text[pos] == &quot;)&quot;:
+            depth -= 1
+            if depth == 0:
+                return pos
+    return len(text) - 1
+
+
+def _clean(name: str) -&gt; str:
+    return name.strip().strip(&quot;`\&quot;[]&quot;)
+
+
+def _parse_column(item: str) -&gt; Column | None:
+    tokens = item.split()
+    if len(tokens) &lt; 2:
+        return None
+    name = _clean(tokens[0])
+    if not re.match(r&quot;^[A-Za-z_]&quot;, name):
+        return None
+    rest = tokens[1:]
+    type_tokens: list[str] = []
+    idx = 0
+    while idx &lt; len(rest):
+        token = rest[idx]
+        if token.upper() in COLUMN_STOP_WORDS:
+            break
+        type_tokens.append(token)
+        # 类型里的括号段（VARCHAR(64)、DECIMAL(18,2)）一并吃掉
+        if &quot;(&quot; in token and &quot;)&quot; not in token:
+            idx += 1
+            while idx &lt; len(rest) and &quot;)&quot; not in rest[idx]:
+                type_tokens.append(rest[idx])
+                idx += 1
+            if idx &lt; len(rest):
+                type_tokens.append(rest[idx])
+        idx += 1
+    if not type_tokens:
+        return None
+    col_type = &quot; &quot;.join(type_tokens)
+    tail = &quot; &quot;.join(rest[idx:])
+    comment = &quot;&quot;
+    comment_match = re.search(r&quot;COMMENT\s+&#x27;((?:[^&#x27;\\]|\\.)*)&#x27;&quot;, tail, re.I)
+    if comment_match:
+        comment = comment_match.group(1)
+    return Column(
+        name=name,
+        type=re.sub(r&quot;\s+&quot;, &quot; &quot;, col_type).strip(),
+        comment=comment,
+        inline_pk=bool(re.search(r&quot;\bPRIMARY\s+KEY\b(?![^(]*\))&quot;, tail, re.I)),
+        inline_unique=bool(re.search(r&quot;\bUNIQUE\b&quot;, tail, re.I)) and not re.search(r&quot;PRIMARY\s+KEY&quot;, tail, re.I),
+        inline_fk=bool(re.search(r&quot;\bREFERENCES\b&quot;, tail, re.I)),
+    )
+
+
+NAMED_INDEX_RE = re.compile(
+    r&quot;^(?:(UNIQUE|FULLTEXT|SPATIAL)\s+)?(?:KEY|INDEX)\s+[`\&quot;\[]?([A-Za-z0-9_]+)[`\&quot;\]]?\s*&quot;
+    r&quot;(?:USING\s+\w+\s*)?\(([^)]*)\)&quot;, re.I)
+
+
+def _strip_line_comments(text: str) -&gt; str:
+    &quot;&quot;&quot;去掉 `-- 到行尾` 的注释（引号内的不切），否则行内注释会被当成列定义的一部分。&quot;&quot;&quot;
+    out = []
+    for line in text.splitlines():
+        quote = &quot;&quot;
+        cut = len(line)
+        for pos, ch in enumerate(line):
+            if quote:
+                if ch == quote:
+                    quote = &quot;&quot;
+                continue
+            if ch in &quot;&#x27;\&quot;&quot;:
+                quote = ch
+                continue
+            if ch == &quot;-&quot; and line[pos:pos + 2] == &quot;--&quot;:
+                cut = pos
+                break
+        out.append(line[:cut])
+    return &quot;\n&quot;.join(out)
+
+
+def parse_ddl(text: str, source: str = &quot;&quot;) -&gt; tuple[list[Table], list[Index]]:
+    text = _strip_line_comments(text)
+    tables: list[Table] = []
+    for match in CREATE_TABLE_RE.finditer(text):
+        name = _clean(match.group(1))
+        open_paren = text.index(&quot;(&quot;, match.end() - 1)
+        close_paren = _matching_paren(text, open_paren)
+        body = text[open_paren + 1:close_paren]
+        table = Table(name=name, source=source)
+        for item in _split_top_level(body):
+            head = item.split(None, 1)[0].upper()
+            if head in CONSTRAINT_HEADS:
+                named = NAMED_INDEX_RE.match(item)
+                if head == &quot;PRIMARY&quot;:
+                    cols = re.search(r&quot;\(([^)]*)\)&quot;, item)
+                    if cols:
+                        table.pk_columns = [_clean(c) for c in cols.group(1).split(&quot;,&quot;)]
+                elif named:
+                    table.inline_indexes.append(Index(
+                        name=_clean(named.group(2)),
+                        table=name,
+                        columns=[_clean(c) for c in named.group(3).split(&quot;,&quot;) if c.strip()],
+                        unique=bool(named.group(1) and named.group(1).upper() == &quot;UNIQUE&quot;),
+                        source=source,
+                    ))
+                elif head == &quot;UNIQUE&quot;:
+                    cols = re.search(r&quot;\(([^)]*)\)&quot;, item)
+                    if cols:
+                        table.unique_constraints.append([_clean(c) for c in cols.group(1).split(&quot;,&quot;)])
+                elif head in (&quot;FOREIGN&quot;, &quot;CONSTRAINT&quot;):
+                    if re.search(r&quot;\bFOREIGN\s+KEY\b|\bREFERENCES\b&quot;, item, re.I):
+                        table.has_fk = True
+                continue
+            column = _parse_column(item)
+            if column is None:
+                continue
+            table.columns.append(column)
+            if column.inline_pk:
+                table.pk_columns = [column.name]
+            if column.inline_unique:
+                table.unique_constraints.append([column.name])
+            if column.inline_fk:
+                table.has_fk = True
+        tables.append(table)
+
+    indexes: list[Index] = [idx for table in tables for idx in table.inline_indexes]
+    for match in CREATE_INDEX_RE.finditer(text):
+        indexes.append(Index(
+            unique=bool(match.group(1)),
+            name=_clean(match.group(2)),
+            table=_clean(match.group(3)),
+            columns=[_clean(c) for c in match.group(4).split(&quot;,&quot;) if c.strip()],
+            source=source,
+        ))
+    return tables, indexes
+
+
+# ── 规则 ──────────────────────────────────────────────────────────────────────
+
+@dataclass
+class Finding:
+    rule: str
+    severity: str
+    table: str
+    column: str
+    message: str
+
+    @property
+    def key(self) -&gt; str:
+        return f&quot;{self.rule}|{self.table}|{self.column}&quot;
+
+
+RULES = {
+    &quot;DB001&quot;: (&quot;表名须以一级主题域简码开头&quot;, &quot;error&quot;),
+    &quot;DB002&quot;: (&quot;表名长度 &lt;= 30 字符&quot;, &quot;error&quot;),
+    &quot;DB003&quot;: (&quot;表名层级：下划线仅作层级分隔，末段须为约定后缀&quot;, &quot;error&quot;),
+    &quot;DB004&quot;: (&quot;表名不得使用数据库保留字&quot;, &quot;error&quot;),
+    &quot;DB005&quot;: (&quot;字段名：小写字母/数字/下划线、字母开头、&lt;= 30 字符&quot;, &quot;error&quot;),
+    &quot;DB006&quot;: (&quot;业务表须含 5 个通用字段（create_time/update_time/create_by/update_by/version）&quot;, &quot;error&quot;),
+    &quot;DB007&quot;: (&quot;每张表必须有主键&quot;, &quot;error&quot;),
+    &quot;DB008&quot;: (&quot;主键类型与命名须符合规范&quot;, &quot;error&quot;),
+    &quot;DB009&quot;: (&quot;金额字段禁用 FLOAT/DOUBLE/REAL&quot;, &quot;error&quot;),
+    &quot;DB010&quot;: (&quot;时间字段类型与命名须一致&quot;, &quot;error&quot;),
+    &quot;DB011&quot;: (&quot;索引名须为 idx_{表名}_{字段} 或 uk_{表名}_{字段}&quot;, &quot;error&quot;),
+    &quot;DB012&quot;: (&quot;单表索引数原则上 &lt;= 6&quot;, &quot;warn&quot;),
+    &quot;DB013&quot;: (&quot;组合索引字段数原则上 &lt;= 5&quot;, &quot;error&quot;),
+    &quot;DB014&quot;: (&quot;禁止创建外键&quot;, &quot;error&quot;),
+    &quot;DB015&quot;: (&quot;唯一约束应以 uk_ 命名索引显式表达&quot;, &quot;warn&quot;),
+    &quot;DB016&quot;: (&quot;字段须有 COMMENT 说明（含枚举取值）&quot;, &quot;warn&quot;),
+    &quot;DB017&quot;: (&quot;低区分度字段不得单独建索引&quot;, &quot;warn&quot;),
+    &quot;DB018&quot;: (&quot;同一字段名在不同表中类型必须一致&quot;, &quot;error&quot;),
+}
+
+
+def _base_type(col_type: str) -&gt; str:
+    return re.sub(r&quot;\s*\(.*?\)\s*&quot;, &quot;&quot;, col_type.upper()).replace(&quot;UNSIGNED&quot;, &quot;&quot;).strip()
+
+
+def _suffix_of(table: str) -&gt; str | None:
+    parts = table.split(&quot;_&quot;)
+    if len(parts) &gt;= 2 and parts[-1] in (&quot;cfg&quot;, &quot;rel&quot;, &quot;log&quot;, &quot;his&quot;, &quot;tmp&quot;):
+        return parts[-1]
+    return None
+
+
+def lint(tables: list[Table], indexes: list[Index], rules: dict, dialect: str = &quot;mysql&quot;,
+         relaxed: bool = False) -&gt; list[Finding]:
+    findings: list[Finding] = []
+    domains = rules[&quot;domains&quot;]
+    table_rules = rules[&quot;table&quot;]
+    column_rules = rules[&quot;column&quot;]
+    type_rules = rules[&quot;types&quot;]
+    index_rules = rules[&quot;index&quot;]
+    dialect_rules = rules[&quot;dialects&quot;][dialect]
+
+    index_by_table: dict[str, list[Index]] = defaultdict(list)
+    for idx in indexes:
+        index_by_table[idx.table].append(idx)
+    for table in tables:
+        index_by_table[table.name]  # 保证无索引的表也有键
+
+    money_re = re.compile(type_rules[&quot;money_name_pattern&quot;], re.I)
+    sev = lambda rule: RULES[rule][1]
+    add = lambda rule, table, column, msg: findings.append(
+        Finding(rule, sev(rule), table, column, msg))
+
+    for table in tables:
+        name = table.name
+
+        # DB001 域前缀
+        prefix = name.split(&quot;_&quot;, 1)[0]
+        if prefix not in domains:
+            add(&quot;DB001&quot;, name, &quot;&quot;,
+                f&quot;前缀 &#x27;{prefix}&#x27; 不在 9 个一级主题域简码内（{&#x27;, &#x27;.join(domains)}）&quot;)
+
+        # DB002 长度
+        if len(name) &gt; table_rules[&quot;max_length&quot;]:
+            add(&quot;DB002&quot;, name, &quot;&quot;, f&quot;表名 {len(name)} 字符 &gt; {table_rules[&#x27;max_length&#x27;]}&quot;)
+
+        # DB003 层级与后缀
+        underscores = name.count(&quot;_&quot;)
+        suffix = _suffix_of(name)
+        backup = re.search(table_rules[&quot;backup_suffix_pattern&quot;], name)
+        base_limit = table_rules.get(&quot;max_underscores_relaxed&quot;, 4) if relaxed else table_rules[&quot;max_underscores&quot;]
+        limit = base_limit + (1 if backup else 0)
+        if suffix == &quot;rel&quot; and table_rules.get(&quot;rel_extra_underscore&quot;):
+            limit += 1
+        if underscores &gt; limit:
+            add(&quot;DB003&quot;, name, &quot;&quot;,
+                f&quot;下划线 {underscores} 个 &gt; 允许 {limit} 个（域_实体[_后缀]，实体内词汇连写）&quot;)
+        elif underscores &gt;= base_limit and not suffix and not backup:
+            add(&quot;DB003&quot;, name, &quot;&quot;,
+                &quot;末段不是约定后缀，且下划线已达上限（实体词汇须连写，或改用 _cfg/_rel/_log 后缀）&quot;)
+
+        # DB004 保留字（带域前缀已规避裸保留字，故只看首段与整名）
+        if name in table_rules[&quot;reserved_words&quot;] or prefix in table_rules[&quot;reserved_words&quot;]:
+            add(&quot;DB004&quot;, name, &quot;&quot;, f&quot;表名以保留字 &#x27;{prefix}&#x27; 开头或本身即保留字&quot;)
+
+        # DB007 主键
+        if not table.pk_columns:
+            add(&quot;DB007&quot;, name, &quot;&quot;, &quot;未声明 PRIMARY KEY&quot;)
+        else:
+            pk_type = dialect_rules[&quot;pk_type&quot;]
+            has_unsigned_pk = any(
+                c.name in table.pk_columns and &quot;UNSIGNED&quot; in c.type.upper() for c in table.columns)
+            expected_base = _base_type(pk_type)
+            for pk in table.pk_columns:
+                col = table.column(pk)
+                if col is None:
+                    continue
+                base = _base_type(col.type)
+                if dialect == &quot;mysql&quot;:
+                    if base != expected_base or not has_unsigned_pk:
+                        add(&quot;DB008&quot;, name, pk,
+                            f&quot;主键类型 &#x27;{col.type}&#x27; ≠ &#x27;{pk_type}&#x27;&quot;)
+                elif base != expected_base:
+                    add(&quot;DB008&quot;, name, pk, f&quot;主键类型 &#x27;{col.type}&#x27; ≠ &#x27;{pk_type}&#x27;（{dialect}）&quot;)
+                if not re.match(rules[&quot;primary_key&quot;][&quot;column_pattern&quot;], pk):
+                    add(&quot;DB008&quot;, name, pk,
+                        &quot;主键名须为 {实体编码}_id 或 id，不得用业务字段&quot;)
+
+        # DB014 外键
+        if table.has_fk:
+            add(&quot;DB014&quot;, name, &quot;&quot;, &quot;声明了外键，规范要求由代码与事务保证一致性&quot;)
+
+        # DB006 通用字段（_rel 关系表豁免）
+        if suffix != &quot;rel&quot;:
+            for required in column_rules[&quot;common_fields&quot;][&quot;required&quot;]:
+                if table.column(required[&quot;name&quot;]) is None:
+                    add(&quot;DB006&quot;, name, required[&quot;name&quot;],
+                        f&quot;缺通用字段 {required[&#x27;name&#x27;]} {required[&#x27;type&#x27;]}&quot;)
+
+        # 逐字段
+        for col in table.columns:
+            if not re.match(column_rules[&quot;charset&quot;], col.name):
+                add(&quot;DB005&quot;, name, col.name, f&quot;字段名 &#x27;{col.name}&#x27; 不符合小写字母/数字/下划线&quot;)
+            if len(col.name) &gt; column_rules[&quot;max_length&quot;]:
+                add(&quot;DB005&quot;, name, col.name,
+                    f&quot;字段名 {len(col.name)} 字符 &gt; {column_rules[&#x27;max_length&#x27;]}&quot;)
+            if col.name.lower() in column_rules[&quot;forbidden_names&quot;]:
+                add(&quot;DB005&quot;, name, col.name, &quot;无意义字段名&quot;)
+
+            base = _base_type(col.type)
+            # DB009 金额
+            if money_re.search(col.name):
+                if base in {t.upper() for t in type_rules[&quot;money_forbidden_types&quot;]}:
+                    add(&quot;DB009&quot;, name, col.name,
+                        f&quot;金额字段用了 &#x27;{col.type}&#x27;：浮点丢精度，MySQL 用 {type_rules[&#x27;money_type&#x27;]}，&quot;
+                        f&quot;SQLite 用分单位 INTEGER&quot;)
+                elif base != _base_type(dialect_rules[&quot;money_type&quot;]):
+                    add(&quot;DB009&quot;, name, col.name,
+                        f&quot;金额类型 &#x27;{col.type}&#x27; 建议 {dialect_rules[&#x27;money_type&#x27;]}&quot;)
+            # DB010 时间
+            is_time_name = any(col.name.endswith(s) for s in column_rules[&quot;time_suffixes&quot;])
+            if base in (&quot;DATETIME&quot;, &quot;TIMESTAMP&quot;, &quot;DATE&quot;) and not is_time_name:
+                add(&quot;DB010&quot;, name, col.name,
+                    f&quot;时间字段 &#x27;{col.name}&#x27; 不以 _time/_date 结尾（现有 *_at 命名需统一）&quot;)
+            elif col.name.endswith(&quot;_at&quot;) and not is_time_name:
+                add(&quot;DB010&quot;, name, col.name,
+                    f&quot;时间字段 &#x27;{col.name}&#x27; 应命名为 *_time（规范 2.2）&quot;)
+            if is_time_name and base not in (&quot;DATETIME&quot;, &quot;TIMESTAMP&quot;, &quot;DATE&quot;, &quot;TEXT&quot;, &quot;INTEGER&quot;):
+                add(&quot;DB010&quot;, name, col.name, f&quot;时间字段类型 &#x27;{col.type}&#x27; 不合规&quot;)
+            # DB016 注释
+            if dialect == &quot;mysql&quot; and not col.comment:
+                add(&quot;DB016&quot;, name, col.name, &quot;缺 COMMENT&quot;)
+
+        # DB015 内联 UNIQUE（MySQL 会用列名建索引）
+        for constraint in table.unique_constraints:
+            if len(constraint) == 1 and not any(
+                    idx.unique and idx.columns == constraint for idx in index_by_table[name]):
+                add(&quot;DB015&quot;, name, constraint[0],
+                    f&quot;内联 UNIQUE 会生成非 uk_ 命名的索引；改为 UNIQUE KEY uk_{name}_{constraint[0]} (...)&quot;)
+
+        # 索引
+        table_indexes = index_by_table.get(name, [])
+        if len(table_indexes) &gt; index_rules[&quot;max_per_table&quot;]:
+            add(&quot;DB012&quot;, name, &quot;&quot;, f&quot;索引 {len(table_indexes)} 个 &gt; {index_rules[&#x27;max_per_table&#x27;]}&quot;)
+        for idx in table_indexes:
+            wanted = index_rules[&quot;unique_prefix&quot;] if idx.unique else index_rules[&quot;normal_prefix&quot;]
+            if not idx.name.startswith(wanted):
+                add(&quot;DB011&quot;, name, idx.name,
+                    f&quot;索引 &#x27;{idx.name}&#x27; 应以 &#x27;{wanted}&#x27; 开头（{&#x27;唯一&#x27; if idx.unique else &#x27;普通&#x27;}索引）&quot;)
+            elif not idx.name.startswith(f&quot;{wanted}{name}_&quot;):
+                add(&quot;DB011&quot;, name, idx.name,
+                    f&quot;索引名应内嵌表名：{wanted}{name}_&lt;字段&gt;&quot;)
+            if len(idx.columns) &gt; index_rules[&quot;max_columns&quot;]:
+                add(&quot;DB013&quot;, name, idx.name,
+                    f&quot;组合索引 {len(idx.columns)} 列 &gt; {index_rules[&#x27;max_columns&#x27;]}&quot;)
+            if len(idx.columns) == 1 and idx.columns[0] in index_rules[&quot;low_selectivity_forbidden&quot;]:
+                add(&quot;DB017&quot;, name, idx.name,
+                    f&quot;&#x27;{idx.columns[0]}&#x27; 是低区分度字段，不得单独建索引&quot;)
+
+    # DB018 同名异型（id 由 DB008 管，不重复记账）
+    by_name: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for table in tables:
+        for col in table.columns:
+            if col.name == &quot;id&quot;:
+                continue
+            by_name[col.name][_base_type(col.type)].append(table.name)
+    for col_name, by_type in by_name.items():
+        if len(by_type) &gt; 1:
+            detail = &quot;; &quot;.join(
+                f&quot;{&#x27;/&#x27;.join(ts[:4])}{&#x27;…&#x27; if len(ts) &gt; 4 else &#x27;&#x27;}={t}&quot; for t, ts in by_type.items())
+            add(&quot;DB018&quot;, &quot;&lt;跨表&gt;&quot;, col_name, f&quot;同名异型：{detail}&quot;)
+
+    return findings
+
+
+# ── 基线 / 棘轮 ───────────────────────────────────────────────────────────────
+
+def load_baseline(path: str) -&gt; set[str]:
+    with open(path, encoding=&quot;utf-8&quot;) as handle:
+        data = json.load(handle)
+    return set(data.get(&quot;allow&quot;, []))
+
+
+def write_baseline(path: str, findings: list[Finding]) -&gt; None:
+    payload = {
+        &quot;generated&quot;: &quot;由 db/lint_sql.py --write-baseline 生成；只允许减少，新增违规必须修代码&quot;,
+        &quot;counts&quot;: {rule: sum(1 for f in findings if f.rule == rule) for rule in sorted(RULES)},
+        &quot;allow&quot;: sorted({f.key for f in findings}),
+    }
+    with open(path, &quot;w&quot;, encoding=&quot;utf-8&quot;) as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.write(&quot;\n&quot;)
+
+
+# ── 入口 ──────────────────────────────────────────────────────────────────────
+
+def tables_from_domain_map(path: str, rules: dict, dialect: str) -&gt; list[Table]:
+    &quot;&quot;&quot;把 domain-map.json 里的目标表名合成为最小合规表，只用于校验命名（不校验业务字段）。&quot;&quot;&quot;
+    with open(path, encoding=&quot;utf-8&quot;) as handle:
+        data = json.load(handle)
+    dialect_rules = rules[&quot;dialects&quot;][dialect]
+    common = [
+        (&quot;create_time&quot;, dialect_rules[&quot;datetime_type&quot;]),
+        (&quot;update_time&quot;, dialect_rules[&quot;datetime_type&quot;]),
+        (&quot;create_by&quot;, &quot;TEXT&quot; if dialect == &quot;sqlite&quot; else &quot;VARCHAR(64)&quot;),
+        (&quot;update_by&quot;, &quot;TEXT&quot; if dialect == &quot;sqlite&quot; else &quot;VARCHAR(64)&quot;),
+        (&quot;version&quot;, &quot;INTEGER&quot; if dialect == &quot;sqlite&quot; else &quot;INT&quot;),
+    ]
+    tables: list[Table] = []
+    for _source_name, info in data[&quot;tables&quot;].items():
+        table = Table(name=info[&quot;target&quot;], source=path)
+        table.columns.append(Column(name=&quot;id&quot;, type=dialect_rules[&quot;pk_type&quot;], comment=&quot;主键&quot;))
+        table.pk_columns = [&quot;id&quot;]
+        for name, col_type in common:
+            table.columns.append(Column(name=name, type=col_type, comment=&quot;通用字段&quot;))
+        tables.append(table)
+    return tables
+
+
+def collect(paths: list[str]) -&gt; list[str]:
+    files: list[str] = []
+    for path in paths:
+        if os.path.isdir(path):
+            for root, _, names in os.walk(path):
+                files += [os.path.join(root, n) for n in names if n.endswith((&quot;.sql&quot;, &quot;.ts&quot;, &quot;.js&quot;))]
+        else:
+            files.append(path)
+    return sorted(files)
+
+
+def main(argv: list[str]) -&gt; int:
+    parser = argparse.ArgumentParser(description=&quot;DDL 规范检查器&quot;)
+    parser.add_argument(&quot;paths&quot;, nargs=&quot;*&quot;, help=&quot;DDL 文件、目录，或 lib/schema.ts&quot;)
+    parser.add_argument(&quot;--rules&quot;, default=os.path.join(os.path.dirname(os.path.abspath(__file__)), &quot;rules.json&quot;))
+    parser.add_argument(&quot;--dialect&quot;, choices=[&quot;mysql&quot;, &quot;sqlite&quot;], default=&quot;mysql&quot;)
+    parser.add_argument(&quot;--relaxed&quot;, action=&quot;store_true&quot;,
+                        help=&quot;允许实体多词用下划线（max_underscores_relaxed），需甲方确认口径后启用&quot;)
+    parser.add_argument(&quot;--domain-map&quot;, help=&quot;只校验 domain-map.json 里的目标表名是否合规&quot;)
+    parser.add_argument(&quot;--baseline&quot;)
+    parser.add_argument(&quot;--ratchet&quot;, action=&quot;store_true&quot;)
+    parser.add_argument(&quot;--write-baseline&quot;)
+    parser.add_argument(&quot;--json&quot;, action=&quot;store_true&quot;)
+    parser.add_argument(&quot;--quiet&quot;, action=&quot;store_true&quot;)
+    args = parser.parse_args(argv)
+
+    with open(args.rules, encoding=&quot;utf-8&quot;) as handle:
+        rules = json.load(handle)
+
+    tables: list[Table] = []
+    indexes: list[Index] = []
+    if args.domain_map:
+        tables = tables_from_domain_map(args.domain_map, rules, args.dialect)
+    else:
+        if not args.paths:
+            parser.error(&quot;需要 DDL 路径，或 --domain-map&quot;)
+        for path in collect(args.paths):
+            with open(path, encoding=&quot;utf-8&quot;) as handle:
+                text = handle.read()
+            parsed_tables, parsed_indexes = parse_ddl(text, source=path)
+            tables += parsed_tables
+            indexes += parsed_indexes
+
+    findings = lint(tables, indexes, rules, dialect=args.dialect, relaxed=args.relaxed)
+
+    allowed = load_baseline(args.baseline) if args.baseline and os.path.exists(args.baseline) else set()
+    blocking = [f for f in findings if f.severity == &quot;error&quot;]
+    if args.ratchet:
+        blocking = [f for f in blocking if f.key not in allowed]
+
+    if args.write_baseline:
+        write_baseline(args.write_baseline, findings)
+
+    if args.json:
+        print(json.dumps({
+            &quot;tables&quot;: len(tables),
+            &quot;indexes&quot;: len(indexes),
+            &quot;dialect&quot;: args.dialect,
+            &quot;findings&quot;: [f.__dict__ for f in findings],
+            &quot;blocking&quot;: len(blocking),
+        }, ensure_ascii=False, indent=2))
+    else:
+        counts = {rule: sum(1 for f in findings if f.rule == rule) for rule in sorted(RULES)}
+        print(f&quot;解析：{len(tables)} 张表 / {len(indexes)} 个索引 / 方言 {args.dialect}&quot;)
+        print(f&quot;{&#x27;规则&#x27;:6} {&#x27;严重度&#x27;:6} {&#x27;数量&#x27;:&gt;5}  说明&quot;)
+        for rule, (desc, severity) in RULES.items():
+            if counts.get(rule):
+                print(f&quot;{rule:6} {severity:6} {counts[rule]:&gt;5}  {desc}&quot;)
+        if not args.quiet:
+            print()
+            for rule in sorted(RULES):
+                group = [f for f in findings if f.rule == rule]
+                if not group:
+                    continue
+                print(f&quot;── {rule} {RULES[rule][0]} ({len(group)}) ──&quot;)
+                for finding in group[:12]:
+                    target = finding.table + (f&quot;.{finding.column}&quot; if finding.column else &quot;&quot;)
+                    print(f&quot;   {target:42} {finding.message}&quot;)
+                if len(group) &gt; 12:
+                    print(f&quot;   … 另有 {len(group) - 12} 条（--json 看全量）&quot;)
+                print()
+        print(f&quot;阻断项（error）：{len(blocking)}&quot;)
+        if args.ratchet and args.baseline:
+            print(f&quot;棘轮：基线 {len(allowed)} 条已放行，新增 {len(blocking)} 条&quot;)
+
+    return 1 if blocking else 0
+
+
+if __name__ == &quot;__main__&quot;:
+    sys.exit(main(sys.argv[1:]))
+</code></pre>
+
+  <div class="verdict"><h4>本章判断</h4><p>检查器的可维护性取决于「解析」与「判定」是否分离。这份文件做到了——想加规则只动下半部分，上半部分（DDL 解析）从落地到现在没因为新规则改过。</p></div>
+</section>
+
+<section id="s05" data-nav="参考骨架">
+  <h2><span class="num">05</span>参考骨架</h2>
+  <p class="sub">同一张表的两种方言实现，以及为什么不能只有一份。</p>
+
+  <p>骨架的作用不是「示例」，是<strong>照抄模板</strong>：智能体建新表时复制它、只换实体词与业务字段，就不会在命名后缀、通用字段、索引前缀、金额类型这四处出错。人写代码会记得翻文档，智能体不会——它只会照着最近的一份相似代码写。</p>
+
+  <p>同一实体写两份，是因为项目同时存在两个运行环境：原型跑 SQLite（<code>INTEGER PRIMARY KEY AUTOINCREMENT</code>、时间存 <code>TEXT</code>、无 <code>COMMENT</code>），目标库是 MySQL 8 / 达梦（<code>BIGINT</code>、<code>DATETIME(3)</code>、<code>COMMENT</code>、<code>ENGINE=InnoDB</code>）。两份之间的差异<strong>只允许出现在方言层</strong>——类型映射、自增写法、注释语法、索引语法。业务语义分叉（比如一边有 <code>is_deleted</code> 一边没有）是事故，不是方言。</p>
+
+  <div class="grid2">
+    <div class="card blue"><h3>SQLite 骨架</h3><p>已在 <code>sqlite3</code> 里实跑：建表、建索引、插入一行、默认值生效。<strong>可执行已验证</strong>。</p></div>
+    <div class="card amber"><h3>MySQL 骨架</h3><p>只过了检查器，<strong>没有在真实 MySQL 实例上跑过</strong>——本机无实例。交付前必须在测试库 <code>mysql &lt; ddl</code> 一次。</p></div>
+  </div>
+
+  <p>这个差异必须在文档里说清楚，否则「两份都零违规」会被误读成「两份都对」。检查器只保证命名、类型、字段、索引形态这四类机器能判的事，不保证 DDL 能在你的数据库上执行成功。</p>
+
+  <p class="src">MySQL 骨架全文　<code>db/sql/prj_project.mysql.sql</code>　42 行 / 3,569 字节　sha256 前 12 位 <code>b39948be0dad</code></p>
+<pre><code>-- 参考骨架（MySQL 8.0 / 达梦 MySQL 兼容模式）
+-- 用途：智能体新建「项目域」表时照抄结构，只换实体词与业务字段。
+-- 通过 db/lint_sql.py --dialect mysql 零违规（含 COMMENT、uk_ 索引、5 个通用字段）。
+-- 命名解读：prj=项目域；project 是业务实体（单词连写）；表名 10 字符，留 20 字符给实体扩展。
+
+CREATE TABLE IF NOT EXISTS prj_project (
+  prj_project_id       BIGINT UNSIGNED NOT NULL                     COMMENT &#x27;主键，雪花ID&#x27;,
+  prj_project_code     VARCHAR(32)  NOT NULL                        COMMENT &#x27;项目编号，开工申请通过后生成&#x27;,
+  prj_project_name     VARCHAR(200) NOT NULL                        COMMENT &#x27;项目名称&#x27;,
+  customer_id          BIGINT UNSIGNED NOT NULL                     COMMENT &#x27;客户ID，关联客户主数据&#x27;,
+  org_id               BIGINT UNSIGNED NOT NULL                     COMMENT &#x27;责任部门ID&#x27;,
+  manager_id           BIGINT UNSIGNED NULL                         COMMENT &#x27;项目负责人ID&#x27;,
+  project_status       CHAR(2)      NOT NULL DEFAULT &#x27;10&#x27;           COMMENT &#x27;项目状态：10草稿 20待评审 30待审批 40已开工 50已结项 90已驳回&#x27;,
+  plan_start_date      DATE         NULL                            COMMENT &#x27;计划开始日期&#x27;,
+  plan_end_date        DATE         NULL                            COMMENT &#x27;计划完成日期&#x27;,
+  budget_amount        DECIMAL(18,2) NOT NULL DEFAULT 0.00          COMMENT &#x27;预算金额（元）&#x27;,
+  contract_amount      DECIMAL(18,2) NOT NULL DEFAULT 0.00          COMMENT &#x27;合同金额（元）&#x27;,
+  is_deleted           TINYINT(1)   NOT NULL DEFAULT 0              COMMENT &#x27;删除标记：0正常 1已删除&#x27;,
+  create_time          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP                COMMENT &#x27;创建时间&#x27;,
+  update_time          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT &#x27;更新时间&#x27;,
+  create_by            VARCHAR(64)  NOT NULL DEFAULT &#x27;&#x27;             COMMENT &#x27;创建人账号&#x27;,
+  update_by            VARCHAR(64)  NOT NULL DEFAULT &#x27;&#x27;             COMMENT &#x27;修改人账号&#x27;,
+  version              INT          NOT NULL DEFAULT 0              COMMENT &#x27;乐观锁版本号&#x27;,
+  PRIMARY KEY (prj_project_id),
+  UNIQUE KEY uk_prj_project_code (prj_project_code),
+  KEY idx_prj_project_status_time (project_status, update_time),
+  KEY idx_prj_project_org (org_id, project_status)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = &#x27;项目台账主表&#x27;;
+
+-- 关系表不加通用字段（_rel 后缀豁免）；主键用复合主键，不引入代理键。
+CREATE TABLE IF NOT EXISTS prj_project_member_rel (
+  prj_project_id   BIGINT UNSIGNED NOT NULL  COMMENT &#x27;项目ID&#x27;,
+  user_id          BIGINT UNSIGNED NOT NULL  COMMENT &#x27;成员用户ID&#x27;,
+  member_role      CHAR(2)         NOT NULL DEFAULT &#x27;01&#x27; COMMENT &#x27;成员角色：01成员 02负责人 03观察员&#x27;,
+  create_time      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT &#x27;创建时间&#x27;,
+  update_time      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT &#x27;更新时间&#x27;,
+  create_by        VARCHAR(64)     NOT NULL DEFAULT &#x27;&#x27; COMMENT &#x27;创建人账号&#x27;,
+  update_by        VARCHAR(64)     NOT NULL DEFAULT &#x27;&#x27; COMMENT &#x27;修改人账号&#x27;,
+  version          INT             NOT NULL DEFAULT 0 COMMENT &#x27;乐观锁版本号&#x27;,
+  PRIMARY KEY (prj_project_id, user_id),
+  KEY idx_prj_project_member_rel_user (user_id, member_role)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = &#x27;项目成员关系表&#x27;;
+</code></pre>
+
+  <p class="src">SQLite 骨架全文　<code>db/sql/prj_project.sqlite.sql</code>　48 行 / 3,625 字节　sha256 前 12 位 <code>225bee0b97eb</code></p>
+<pre><code>-- 参考骨架（SQLite，原型/演示库）
+-- 与 prj_project.mysql.sql 是同一个逻辑实体的两份物理实现，由 model 真源生成，禁止手改其中一份。
+-- 通过 db/lint_sql.py --dialect sqlite 零违规。
+--
+-- 方言映射三条硬约定：
+--   1) 金额一律 INTEGER，单位「分」；读出后由 repository 除以 100。禁止 REAL（IEEE754 双精度 = 规范禁用的 DOUBLE）。
+--   2) 时间一律 TEXT，ISO-8601 本地时间 &#x27;YYYY-MM-DD HH:MM:SS&#x27;，与 MySQL DATETIME 同形，便于双库对拍。
+--   3) 枚举一律 TEXT 存码值，不存中文；取值含义写在行尾注释里（SQLite 没有 COMMENT）。
+-- 索引与唯一约束用独立的 CREATE ... INDEX 语句表达，避免内联 UNIQUE 生成非 uk_ 命名的索引。
+
+CREATE TABLE IF NOT EXISTS prj_project (
+  prj_project_id    INTEGER      NOT NULL PRIMARY KEY,   -- 主键，雪花ID（不自动生成，由应用层发号）
+  prj_project_code  TEXT         NOT NULL,               -- 项目编号，开工申请通过后生成
+  prj_project_name  TEXT         NOT NULL,               -- 项目名称
+  customer_id       INTEGER      NOT NULL,               -- 客户ID，关联客户主数据
+  org_id            INTEGER      NOT NULL,               -- 责任部门ID
+  manager_id        INTEGER,                             -- 项目负责人ID
+  project_status    TEXT         NOT NULL DEFAULT &#x27;10&#x27;,   -- 项目状态：10草稿 20待评审 30待审批 40已开工 50已结项 90已驳回
+  plan_start_date   TEXT,                                -- 计划开始日期 YYYY-MM-DD
+  plan_end_date     TEXT,                                -- 计划完成日期 YYYY-MM-DD
+  budget_amount     INTEGER      NOT NULL DEFAULT 0,      -- 预算金额，单位分
+  contract_amount   INTEGER      NOT NULL DEFAULT 0,      -- 合同金额，单位分
+  is_deleted        INTEGER      NOT NULL DEFAULT 0,      -- 删除标记：0正常 1已删除
+  create_time       TEXT         NOT NULL DEFAULT (datetime(&#x27;now&#x27;, &#x27;localtime&#x27;)),  -- 创建时间
+  update_time       TEXT         NOT NULL DEFAULT (datetime(&#x27;now&#x27;, &#x27;localtime&#x27;)),  -- 更新时间
+  create_by         TEXT         NOT NULL DEFAULT &#x27;&#x27;,     -- 创建人账号
+  update_by         TEXT         NOT NULL DEFAULT &#x27;&#x27;,     -- 修改人账号
+  version           INTEGER      NOT NULL DEFAULT 0       -- 乐观锁版本号
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uk_prj_project_code ON prj_project(prj_project_code);
+CREATE INDEX IF NOT EXISTS idx_prj_project_status_time ON prj_project(project_status, update_time);
+CREATE INDEX IF NOT EXISTS idx_prj_project_org ON prj_project(org_id, project_status);
+
+-- 关系表不带 _rel 后缀以外的代理键；复合主键即业务唯一键。
+CREATE TABLE IF NOT EXISTS prj_project_member_rel (
+  prj_project_id  INTEGER NOT NULL,                      -- 项目ID
+  user_id         INTEGER NOT NULL,                      -- 成员用户ID
+  member_role     TEXT    NOT NULL DEFAULT &#x27;01&#x27;,         -- 成员角色：01成员 02负责人 03观察员
+  create_time     TEXT    NOT NULL DEFAULT (datetime(&#x27;now&#x27;, &#x27;localtime&#x27;)),  -- 创建时间
+  update_time     TEXT    NOT NULL DEFAULT (datetime(&#x27;now&#x27;, &#x27;localtime&#x27;)),  -- 更新时间
+  create_by       TEXT    NOT NULL DEFAULT &#x27;&#x27;,           -- 创建人账号
+  update_by       TEXT    NOT NULL DEFAULT &#x27;&#x27;,           -- 修改人账号
+  version         INTEGER NOT NULL DEFAULT 0,            -- 乐观锁版本号
+  PRIMARY KEY (prj_project_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_prj_project_member_rel_user ON prj_project_member_rel(user_id, member_role);
+</code></pre>
+
+  <div class="verdict"><h4>本章判断</h4><p>双骨架是过渡手段，不是终态。方言一旦稳定，应改为「单一 YAML 真源 + 生成器出双方言」，否则两份 DDL 迟早漂移——方案 P2 阶段要做的事就是这个。</p></div>
+</section>
+
+<section id="s06" data-nav="基线数据">
+  <h2><span class="num">06</span>基线数据</h2>
+  <p class="sub">612 条存量违规怎么冻结，71 张表怎么归域。</p>
+
+  <p><code>baseline.json</code> 只有两个可用字段：<code>counts</code>（按规则号汇总，用来一眼看趋势）和 <code>allow</code>（明细，用来在收敛时定位）。每条明细是<strong>三元组</strong>：<code>规则号|表名|对象名</code>，例如 <code>DB017|notices|idx_notices_status</code>。顺序固定，所以同一违规重复生成不会产生 diff 噪声。</p>
+
+  <p>这里有个必须说清的口径：<strong>基线不是「允许这么写」，是「这次先不动」</strong>。它唯一被允许的变化方向是变短。一旦允许新增，棘轮就退化成一张白名单，整套检查的意义归零。</p>
+
+  <p><code>domain-map.json</code> 是另一类数据：71 张存量表逐张登记归属域和目标表名。<code>status=建议</code> 表示按业务语义可直接归域，<code>status=待定</code> 表示规范那九个域里没有合适归属、需要业务或 DBA 拍板——17 张表卡在这一档，其中就包括客服线的表（规范未设客服域）。</p>
+
+  <p class="src">存量基线全文　<code>db/baseline.json</code>　637 行 / 21,869 字节　sha256 前 12 位 <code>ac7ab1ae6989</code></p>
+<pre><code>{
+  &quot;generated&quot;: &quot;由 db/lint_sql.py --write-baseline 生成；只允许减少，新增违规必须修代码&quot;,
+  &quot;counts&quot;: {
+    &quot;DB001&quot;: 71,
+    &quot;DB002&quot;: 0,
+    &quot;DB003&quot;: 7,
+    &quot;DB004&quot;: 1,
+    &quot;DB005&quot;: 1,
+    &quot;DB006&quot;: 351,
+    &quot;DB007&quot;: 0,
+    &quot;DB008&quot;: 2,
+    &quot;DB009&quot;: 44,
+    &quot;DB010&quot;: 86,
+    &quot;DB011&quot;: 18,
+    &quot;DB012&quot;: 0,
+    &quot;DB013&quot;: 0,
+    &quot;DB014&quot;: 0,
+    &quot;DB015&quot;: 26,
+    &quot;DB016&quot;: 0,
+    &quot;DB017&quot;: 2,
+    &quot;DB018&quot;: 3
+  },
+  &quot;allow&quot;: [
+    &quot;DB001|alert_logs|&quot;,
+    &quot;DB001|alerts|&quot;,
+    &quot;DB001|app_visits|&quot;,
+    &quot;DB001|approval_logs|&quot;,
+    &quot;DB001|approval_urges|&quot;,
+    &quot;DB001|approvals|&quot;,
+    &quot;DB001|apps|&quot;,
+    &quot;DB001|audit_logs|&quot;,
+    &quot;DB001|challenges|&quot;,
+    &quot;DB001|collab|&quot;,
+    &quot;DB001|contracts|&quot;,
+    &quot;DB001|customers|&quot;,
+    &quot;DB001|dict_items|&quot;,
+    &quot;DB001|dict_types|&quot;,
+    &quot;DB001|doc_versions|&quot;,
+    &quot;DB001|documents|&quot;,
+    &quot;DB001|exec_items|&quot;,
+    &quot;DB001|integrations|&quot;,
+    &quot;DB001|manuals|&quot;,
+    &quot;DB001|materials|&quot;,
+    &quot;DB001|metrics|&quot;,
+    &quot;DB001|notice_reads|&quot;,
+    &quot;DB001|notices|&quot;,
+    &quot;DB001|opp_requests|&quot;,
+    &quot;DB001|opp_status_logs|&quot;,
+    &quot;DB001|opportunities|&quot;,
+    &quot;DB001|orgs|&quot;,
+    &quot;DB001|outsourcing|&quot;,
+    &quot;DB001|post_knowledge|&quot;,
+    &quot;DB001|posts|&quot;,
+    &quot;DB001|project_costs|&quot;,
+    &quot;DB001|projects|&quot;,
+    &quot;DB001|purchase_requests|&quot;,
+    &quot;DB001|releases|&quot;,
+    &quot;DB001|report_templates|&quot;,
+    &quot;DB001|request_logs|&quot;,
+    &quot;DB001|requests|&quot;,
+    &quot;DB001|reserve_attachments|&quot;,
+    &quot;DB001|reserve_handovers|&quot;,
+    &quot;DB001|reserve_members|&quot;,
+    &quot;DB001|reserve_projects|&quot;,
+    &quot;DB001|reserve_requests|&quot;,
+    &quot;DB001|reserve_status_logs|&quot;,
+    &quot;DB001|role_permissions|&quot;,
+    &quot;DB001|roles|&quot;,
+    &quot;DB001|sd_alert_rule|&quot;,
+    &quot;DB001|sd_calendar|&quot;,
+    &quot;DB001|sd_seq|&quot;,
+    &quot;DB001|sessions|&quot;,
+    &quot;DB001|shortcuts|&quot;,
+    &quot;DB001|start_applies|&quot;,
+    &quot;DB001|start_apply_attachments|&quot;,
+    &quot;DB001|start_apply_budgets|&quot;,
+    &quot;DB001|start_apply_milestones|&quot;,
+    &quot;DB001|start_apply_outcomes|&quot;,
+    &quot;DB001|task_attachments|&quot;,
+    &quot;DB001|task_evaluations|&quot;,
+    &quot;DB001|task_flows|&quot;,
+    &quot;DB001|task_members|&quot;,
+    &quot;DB001|task_progress|&quot;,
+    &quot;DB001|tasks|&quot;,
+    &quot;DB001|user_roles|&quot;,
+    &quot;DB001|users|&quot;,
+    &quot;DB001|visit_contacts|&quot;,
+    &quot;DB001|visit_plans|&quot;,
+    &quot;DB001|visits|&quot;,
+    &quot;DB001|wf_inst|&quot;,
+    &quot;DB001|wf_log|&quot;,
+    &quot;DB001|wf_task|&quot;,
+    &quot;DB001|workflow_nodes|&quot;,
+    &quot;DB001|workflows|&quot;,
+    &quot;DB003|opp_status_logs|&quot;,
+    &quot;DB003|reserve_status_logs|&quot;,
+    &quot;DB003|sd_alert_rule|&quot;,
+    &quot;DB003|start_apply_attachments|&quot;,
+    &quot;DB003|start_apply_budgets|&quot;,
+    &quot;DB003|start_apply_milestones|&quot;,
+    &quot;DB003|start_apply_outcomes|&quot;,
+    &quot;DB004|user_roles|&quot;,
+    &quot;DB005|metrics|value&quot;,
+    &quot;DB006|alert_logs|create_by&quot;,
+    &quot;DB006|alert_logs|create_time&quot;,
+    &quot;DB006|alert_logs|update_by&quot;,
+    &quot;DB006|alert_logs|update_time&quot;,
+    &quot;DB006|alert_logs|version&quot;,
+    &quot;DB006|alerts|create_by&quot;,
+    &quot;DB006|alerts|create_time&quot;,
+    &quot;DB006|alerts|update_by&quot;,
+    &quot;DB006|alerts|update_time&quot;,
+    &quot;DB006|alerts|version&quot;,
+    &quot;DB006|app_visits|create_by&quot;,
+    &quot;DB006|app_visits|create_time&quot;,
+    &quot;DB006|app_visits|update_by&quot;,
+    &quot;DB006|app_visits|update_time&quot;,
+    &quot;DB006|app_visits|version&quot;,
+    &quot;DB006|approval_logs|create_by&quot;,
+    &quot;DB006|approval_logs|create_time&quot;,
+    &quot;DB006|approval_logs|update_by&quot;,
+    &quot;DB006|approval_logs|update_time&quot;,
+    &quot;DB006|approval_logs|version&quot;,
+    &quot;DB006|approval_urges|create_by&quot;,
+    &quot;DB006|approval_urges|create_time&quot;,
+    &quot;DB006|approval_urges|update_by&quot;,
+    &quot;DB006|approval_urges|update_time&quot;,
+    &quot;DB006|approval_urges|version&quot;,
+    &quot;DB006|approvals|create_by&quot;,
+    &quot;DB006|approvals|create_time&quot;,
+    &quot;DB006|approvals|update_by&quot;,
+    &quot;DB006|approvals|update_time&quot;,
+    &quot;DB006|approvals|version&quot;,
+    &quot;DB006|apps|create_by&quot;,
+    &quot;DB006|apps|create_time&quot;,
+    &quot;DB006|apps|update_by&quot;,
+    &quot;DB006|apps|update_time&quot;,
+    &quot;DB006|apps|version&quot;,
+    &quot;DB006|audit_logs|create_by&quot;,
+    &quot;DB006|audit_logs|create_time&quot;,
+    &quot;DB006|audit_logs|update_by&quot;,
+    &quot;DB006|audit_logs|update_time&quot;,
+    &quot;DB006|audit_logs|version&quot;,
+    &quot;DB006|challenges|create_by&quot;,
+    &quot;DB006|challenges|create_time&quot;,
+    &quot;DB006|challenges|update_by&quot;,
+    &quot;DB006|challenges|update_time&quot;,
+    &quot;DB006|challenges|version&quot;,
+    &quot;DB006|collab|create_by&quot;,
+    &quot;DB006|collab|create_time&quot;,
+    &quot;DB006|collab|update_by&quot;,
+    &quot;DB006|collab|update_time&quot;,
+    &quot;DB006|collab|version&quot;,
+    &quot;DB006|contracts|create_by&quot;,
+    &quot;DB006|contracts|create_time&quot;,
+    &quot;DB006|contracts|update_by&quot;,
+    &quot;DB006|contracts|update_time&quot;,
+    &quot;DB006|contracts|version&quot;,
+    &quot;DB006|customers|create_by&quot;,
+    &quot;DB006|customers|create_time&quot;,
+    &quot;DB006|customers|update_by&quot;,
+    &quot;DB006|customers|update_time&quot;,
+    &quot;DB006|customers|version&quot;,
+    &quot;DB006|dict_items|create_by&quot;,
+    &quot;DB006|dict_items|create_time&quot;,
+    &quot;DB006|dict_items|update_by&quot;,
+    &quot;DB006|dict_items|update_time&quot;,
+    &quot;DB006|dict_items|version&quot;,
+    &quot;DB006|dict_types|create_by&quot;,
+    &quot;DB006|dict_types|create_time&quot;,
+    &quot;DB006|dict_types|update_by&quot;,
+    &quot;DB006|dict_types|update_time&quot;,
+    &quot;DB006|dict_types|version&quot;,
+    &quot;DB006|doc_versions|create_by&quot;,
+    &quot;DB006|doc_versions|create_time&quot;,
+    &quot;DB006|doc_versions|update_by&quot;,
+    &quot;DB006|doc_versions|update_time&quot;,
+    &quot;DB006|documents|create_by&quot;,
+    &quot;DB006|documents|create_time&quot;,
+    &quot;DB006|documents|update_by&quot;,
+    &quot;DB006|documents|update_time&quot;,
+    &quot;DB006|exec_items|create_by&quot;,
+    &quot;DB006|exec_items|create_time&quot;,
+    &quot;DB006|exec_items|update_by&quot;,
+    &quot;DB006|exec_items|update_time&quot;,
+    &quot;DB006|exec_items|version&quot;,
+    &quot;DB006|integrations|create_by&quot;,
+    &quot;DB006|integrations|create_time&quot;,
+    &quot;DB006|integrations|update_by&quot;,
+    &quot;DB006|integrations|update_time&quot;,
+    &quot;DB006|integrations|version&quot;,
+    &quot;DB006|manuals|create_by&quot;,
+    &quot;DB006|manuals|create_time&quot;,
+    &quot;DB006|manuals|update_by&quot;,
+    &quot;DB006|manuals|update_time&quot;,
+    &quot;DB006|manuals|version&quot;,
+    &quot;DB006|materials|create_by&quot;,
+    &quot;DB006|materials|create_time&quot;,
+    &quot;DB006|materials|update_by&quot;,
+    &quot;DB006|materials|update_time&quot;,
+    &quot;DB006|materials|version&quot;,
+    &quot;DB006|metrics|create_by&quot;,
+    &quot;DB006|metrics|create_time&quot;,
+    &quot;DB006|metrics|update_by&quot;,
+    &quot;DB006|metrics|update_time&quot;,
+    &quot;DB006|metrics|version&quot;,
+    &quot;DB006|notice_reads|create_by&quot;,
+    &quot;DB006|notice_reads|create_time&quot;,
+    &quot;DB006|notice_reads|update_by&quot;,
+    &quot;DB006|notice_reads|update_time&quot;,
+    &quot;DB006|notice_reads|version&quot;,
+    &quot;DB006|notices|create_by&quot;,
+    &quot;DB006|notices|create_time&quot;,
+    &quot;DB006|notices|update_by&quot;,
+    &quot;DB006|notices|update_time&quot;,
+    &quot;DB006|notices|version&quot;,
+    &quot;DB006|opp_requests|create_by&quot;,
+    &quot;DB006|opp_requests|create_time&quot;,
+    &quot;DB006|opp_requests|update_by&quot;,
+    &quot;DB006|opp_requests|update_time&quot;,
+    &quot;DB006|opp_requests|version&quot;,
+    &quot;DB006|opp_status_logs|create_by&quot;,
+    &quot;DB006|opp_status_logs|create_time&quot;,
+    &quot;DB006|opp_status_logs|update_by&quot;,
+    &quot;DB006|opp_status_logs|update_time&quot;,
+    &quot;DB006|opp_status_logs|version&quot;,
+    &quot;DB006|opportunities|create_by&quot;,
+    &quot;DB006|opportunities|create_time&quot;,
+    &quot;DB006|opportunities|update_by&quot;,
+    &quot;DB006|opportunities|update_time&quot;,
+    &quot;DB006|opportunities|version&quot;,
+    &quot;DB006|orgs|create_by&quot;,
+    &quot;DB006|orgs|create_time&quot;,
+    &quot;DB006|orgs|update_by&quot;,
+    &quot;DB006|orgs|update_time&quot;,
+    &quot;DB006|orgs|version&quot;,
+    &quot;DB006|outsourcing|create_by&quot;,
+    &quot;DB006|outsourcing|create_time&quot;,
+    &quot;DB006|outsourcing|update_by&quot;,
+    &quot;DB006|outsourcing|update_time&quot;,
+    &quot;DB006|outsourcing|version&quot;,
+    &quot;DB006|post_knowledge|create_by&quot;,
+    &quot;DB006|post_knowledge|create_time&quot;,
+    &quot;DB006|post_knowledge|update_by&quot;,
+    &quot;DB006|post_knowledge|update_time&quot;,
+    &quot;DB006|post_knowledge|version&quot;,
+    &quot;DB006|posts|create_by&quot;,
+    &quot;DB006|posts|create_time&quot;,
+    &quot;DB006|posts|update_by&quot;,
+    &quot;DB006|posts|update_time&quot;,
+    &quot;DB006|posts|version&quot;,
+    &quot;DB006|project_costs|create_by&quot;,
+    &quot;DB006|project_costs|create_time&quot;,
+    &quot;DB006|project_costs|update_by&quot;,
+    &quot;DB006|project_costs|update_time&quot;,
+    &quot;DB006|project_costs|version&quot;,
+    &quot;DB006|projects|create_by&quot;,
+    &quot;DB006|projects|create_time&quot;,
+    &quot;DB006|projects|update_by&quot;,
+    &quot;DB006|projects|update_time&quot;,
+    &quot;DB006|projects|version&quot;,
+    &quot;DB006|purchase_requests|create_by&quot;,
+    &quot;DB006|purchase_requests|create_time&quot;,
+    &quot;DB006|purchase_requests|update_by&quot;,
+    &quot;DB006|purchase_requests|update_time&quot;,
+    &quot;DB006|purchase_requests|version&quot;,
+    &quot;DB006|releases|create_by&quot;,
+    &quot;DB006|releases|create_time&quot;,
+    &quot;DB006|releases|update_by&quot;,
+    &quot;DB006|releases|update_time&quot;,
+    &quot;DB006|report_templates|create_by&quot;,
+    &quot;DB006|report_templates|create_time&quot;,
+    &quot;DB006|report_templates|update_by&quot;,
+    &quot;DB006|report_templates|update_time&quot;,
+    &quot;DB006|report_templates|version&quot;,
+    &quot;DB006|request_logs|create_by&quot;,
+    &quot;DB006|request_logs|create_time&quot;,
+    &quot;DB006|request_logs|update_by&quot;,
+    &quot;DB006|request_logs|update_time&quot;,
+    &quot;DB006|request_logs|version&quot;,
+    &quot;DB006|requests|create_by&quot;,
+    &quot;DB006|requests|create_time&quot;,
+    &quot;DB006|requests|update_by&quot;,
+    &quot;DB006|requests|update_time&quot;,
+    &quot;DB006|requests|version&quot;,
+    &quot;DB006|reserve_attachments|create_by&quot;,
+    &quot;DB006|reserve_attachments|create_time&quot;,
+    &quot;DB006|reserve_attachments|update_by&quot;,
+    &quot;DB006|reserve_attachments|update_time&quot;,
+    &quot;DB006|reserve_attachments|version&quot;,
+    &quot;DB006|reserve_handovers|create_by&quot;,
+    &quot;DB006|reserve_handovers|create_time&quot;,
+    &quot;DB006|reserve_handovers|update_by&quot;,
+    &quot;DB006|reserve_handovers|update_time&quot;,
+    &quot;DB006|reserve_handovers|version&quot;,
+    &quot;DB006|reserve_members|create_by&quot;,
+    &quot;DB006|reserve_members|create_time&quot;,
+    &quot;DB006|reserve_members|update_by&quot;,
+    &quot;DB006|reserve_members|update_time&quot;,
+    &quot;DB006|reserve_members|version&quot;,
+    &quot;DB006|reserve_projects|create_by&quot;,
+    &quot;DB006|reserve_projects|create_time&quot;,
+    &quot;DB006|reserve_projects|update_by&quot;,
+    &quot;DB006|reserve_projects|update_time&quot;,
+    &quot;DB006|reserve_projects|version&quot;,
+    &quot;DB006|reserve_requests|create_by&quot;,
+    &quot;DB006|reserve_requests|create_time&quot;,
+    &quot;DB006|reserve_requests|update_by&quot;,
+    &quot;DB006|reserve_requests|update_time&quot;,
+    &quot;DB006|reserve_requests|version&quot;,
+    &quot;DB006|reserve_status_logs|create_by&quot;,
+    &quot;DB006|reserve_status_logs|create_time&quot;,
+    &quot;DB006|reserve_status_logs|update_by&quot;,
+    &quot;DB006|reserve_status_logs|update_time&quot;,
+    &quot;DB006|reserve_status_logs|version&quot;,
+    &quot;DB006|role_permissions|create_by&quot;,
+    &quot;DB006|role_permissions|create_time&quot;,
+    &quot;DB006|role_permissions|update_by&quot;,
+    &quot;DB006|role_permissions|update_time&quot;,
+    &quot;DB006|role_permissions|version&quot;,
+    &quot;DB006|roles|create_by&quot;,
+    &quot;DB006|roles|create_time&quot;,
+    &quot;DB006|roles|update_by&quot;,
+    &quot;DB006|roles|update_time&quot;,
+    &quot;DB006|roles|version&quot;,
+    &quot;DB006|sd_alert_rule|create_by&quot;,
+    &quot;DB006|sd_alert_rule|create_time&quot;,
+    &quot;DB006|sd_alert_rule|update_by&quot;,
+    &quot;DB006|sd_alert_rule|update_time&quot;,
+    &quot;DB006|sd_alert_rule|version&quot;,
+    &quot;DB006|sd_calendar|create_by&quot;,
+    &quot;DB006|sd_calendar|create_time&quot;,
+    &quot;DB006|sd_calendar|update_by&quot;,
+    &quot;DB006|sd_calendar|update_time&quot;,
+    &quot;DB006|sd_calendar|version&quot;,
+    &quot;DB006|sd_seq|create_by&quot;,
+    &quot;DB006|sd_seq|create_time&quot;,
+    &quot;DB006|sd_seq|update_by&quot;,
+    &quot;DB006|sd_seq|update_time&quot;,
+    &quot;DB006|sd_seq|version&quot;,
+    &quot;DB006|sessions|create_by&quot;,
+    &quot;DB006|sessions|create_time&quot;,
+    &quot;DB006|sessions|update_by&quot;,
+    &quot;DB006|sessions|update_time&quot;,
+    &quot;DB006|sessions|version&quot;,
+    &quot;DB006|shortcuts|create_by&quot;,
+    &quot;DB006|shortcuts|create_time&quot;,
+    &quot;DB006|shortcuts|update_by&quot;,
+    &quot;DB006|shortcuts|update_time&quot;,
+    &quot;DB006|shortcuts|version&quot;,
+    &quot;DB006|start_applies|create_by&quot;,
+    &quot;DB006|start_applies|create_time&quot;,
+    &quot;DB006|start_applies|update_by&quot;,
+    &quot;DB006|start_applies|update_time&quot;,
+    &quot;DB006|start_applies|version&quot;,
+    &quot;DB006|start_apply_attachments|create_by&quot;,
+    &quot;DB006|start_apply_attachments|create_time&quot;,
+    &quot;DB006|start_apply_attachments|update_by&quot;,
+    &quot;DB006|start_apply_attachments|update_time&quot;,
+    &quot;DB006|start_apply_attachments|version&quot;,
+    &quot;DB006|start_apply_budgets|create_by&quot;,
+    &quot;DB006|start_apply_budgets|create_time&quot;,
+    &quot;DB006|start_apply_budgets|update_by&quot;,
+    &quot;DB006|start_apply_budgets|update_time&quot;,
+    &quot;DB006|start_apply_budgets|version&quot;,
+    &quot;DB006|start_apply_milestones|create_by&quot;,
+    &quot;DB006|start_apply_milestones|create_time&quot;,
+    &quot;DB006|start_apply_milestones|update_by&quot;,
+    &quot;DB006|start_apply_milestones|update_time&quot;,
+    &quot;DB006|start_apply_milestones|version&quot;,
+    &quot;DB006|start_apply_outcomes|create_by&quot;,
+    &quot;DB006|start_apply_outcomes|create_time&quot;,
+    &quot;DB006|start_apply_outcomes|update_by&quot;,
+    &quot;DB006|start_apply_outcomes|update_time&quot;,
+    &quot;DB006|start_apply_outcomes|version&quot;,
+    &quot;DB006|task_attachments|create_by&quot;,
+    &quot;DB006|task_attachments|create_time&quot;,
+    &quot;DB006|task_attachments|update_by&quot;,
+    &quot;DB006|task_attachments|update_time&quot;,
+    &quot;DB006|task_attachments|version&quot;,
+    &quot;DB006|task_evaluations|create_by&quot;,
+    &quot;DB006|task_evaluations|create_time&quot;,
+    &quot;DB006|task_evaluations|update_by&quot;,
+    &quot;DB006|task_evaluations|update_time&quot;,
+    &quot;DB006|task_evaluations|version&quot;,
+    &quot;DB006|task_flows|create_by&quot;,
+    &quot;DB006|task_flows|create_time&quot;,
+    &quot;DB006|task_flows|update_by&quot;,
+    &quot;DB006|task_flows|update_time&quot;,
+    &quot;DB006|task_flows|version&quot;,
+    &quot;DB006|task_members|create_by&quot;,
+    &quot;DB006|task_members|create_time&quot;,
+    &quot;DB006|task_members|update_by&quot;,
+    &quot;DB006|task_members|update_time&quot;,
+    &quot;DB006|task_members|version&quot;,
+    &quot;DB006|task_progress|create_by&quot;,
+    &quot;DB006|task_progress|create_time&quot;,
+    &quot;DB006|task_progress|update_by&quot;,
+    &quot;DB006|task_progress|update_time&quot;,
+    &quot;DB006|task_progress|version&quot;,
+    &quot;DB006|tasks|create_by&quot;,
+    &quot;DB006|tasks|create_time&quot;,
+    &quot;DB006|tasks|update_by&quot;,
+    &quot;DB006|tasks|update_time&quot;,
+    &quot;DB006|tasks|version&quot;,
+    &quot;DB006|user_roles|create_by&quot;,
+    &quot;DB006|user_roles|create_time&quot;,
+    &quot;DB006|user_roles|update_by&quot;,
+    &quot;DB006|user_roles|update_time&quot;,
+    &quot;DB006|user_roles|version&quot;,
+    &quot;DB006|users|create_by&quot;,
+    &quot;DB006|users|create_time&quot;,
+    &quot;DB006|users|update_by&quot;,
+    &quot;DB006|users|update_time&quot;,
+    &quot;DB006|users|version&quot;,
+    &quot;DB006|visit_contacts|create_by&quot;,
+    &quot;DB006|visit_contacts|create_time&quot;,
+    &quot;DB006|visit_contacts|update_by&quot;,
+    &quot;DB006|visit_contacts|update_time&quot;,
+    &quot;DB006|visit_contacts|version&quot;,
+    &quot;DB006|visit_plans|create_by&quot;,
+    &quot;DB006|visit_plans|create_time&quot;,
+    &quot;DB006|visit_plans|update_by&quot;,
+    &quot;DB006|visit_plans|update_time&quot;,
+    &quot;DB006|visit_plans|version&quot;,
+    &quot;DB006|visits|create_by&quot;,
+    &quot;DB006|visits|create_time&quot;,
+    &quot;DB006|visits|update_by&quot;,
+    &quot;DB006|visits|update_time&quot;,
+    &quot;DB006|visits|version&quot;,
+    &quot;DB006|wf_inst|create_by&quot;,
+    &quot;DB006|wf_inst|create_time&quot;,
+    &quot;DB006|wf_inst|update_by&quot;,
+    &quot;DB006|wf_inst|update_time&quot;,
+    &quot;DB006|wf_inst|version&quot;,
+    &quot;DB006|wf_log|create_by&quot;,
+    &quot;DB006|wf_log|create_time&quot;,
+    &quot;DB006|wf_log|update_by&quot;,
+    &quot;DB006|wf_log|update_time&quot;,
+    &quot;DB006|wf_log|version&quot;,
+    &quot;DB006|wf_task|create_by&quot;,
+    &quot;DB006|wf_task|create_time&quot;,
+    &quot;DB006|wf_task|update_by&quot;,
+    &quot;DB006|wf_task|update_time&quot;,
+    &quot;DB006|wf_task|version&quot;,
+    &quot;DB006|workflow_nodes|create_by&quot;,
+    &quot;DB006|workflow_nodes|create_time&quot;,
+    &quot;DB006|workflow_nodes|update_by&quot;,
+    &quot;DB006|workflow_nodes|update_time&quot;,
+    &quot;DB006|workflow_nodes|version&quot;,
+    &quot;DB006|workflows|create_by&quot;,
+    &quot;DB006|workflows|create_time&quot;,
+    &quot;DB006|workflows|update_by&quot;,
+    &quot;DB006|workflows|update_time&quot;,
+    &quot;DB008|challenges|id&quot;,
+    &quot;DB008|sessions|id&quot;,
+    &quot;DB009|approvals|amount&quot;,
+    &quot;DB009|contracts|amount&quot;,
+    &quot;DB009|exec_items|match_amount&quot;,
+    &quot;DB009|materials|amount&quot;,
+    &quot;DB009|opp_requests|payload&quot;,
+    &quot;DB009|opportunities|customer_budget&quot;,
+    &quot;DB009|opportunities|est_amount&quot;,
+    &quot;DB009|outsourcing|amount&quot;,
+    &quot;DB009|project_costs|amount_ex_tax&quot;,
+    &quot;DB009|project_costs|amount_inc_tax&quot;,
+    &quot;DB009|project_costs|cost_type&quot;,
+    &quot;DB009|projects|amount&quot;,
+    &quot;DB009|projects|budget&quot;,
+    &quot;DB009|projects|cost&quot;,
+    &quot;DB009|purchase_requests|amount&quot;,
+    &quot;DB009|reserve_handovers|allocated_total&quot;,
+    &quot;DB009|reserve_members|budget_amount&quot;,
+    &quot;DB009|reserve_projects|budget_outsource&quot;,
+    &quot;DB009|reserve_projects|budget_staff_huazhao&quot;,
+    &quot;DB009|reserve_projects|budget_staff_regular&quot;,
+    &quot;DB009|reserve_projects|budget_staff_zhongshi&quot;,
+    &quot;DB009|reserve_projects|budget_total&quot;,
+    &quot;DB009|reserve_projects|budget_travel&quot;,
+    &quot;DB009|reserve_projects|contract_amount&quot;,
+    &quot;DB009|reserve_projects|income_expect&quot;,
+    &quot;DB009|reserve_requests|payload&quot;,
+    &quot;DB009|start_applies|budget_ip&quot;,
+    &quot;DB009|start_applies|budget_outsource&quot;,
+    &quot;DB009|start_applies|budget_purchase&quot;,
+    &quot;DB009|start_applies|budget_staff_huazhao&quot;,
+    &quot;DB009|start_applies|budget_staff_regular&quot;,
+    &quot;DB009|start_applies|budget_staff_zhongshi&quot;,
+    &quot;DB009|start_applies|budget_subcontract&quot;,
+    &quot;DB009|start_applies|budget_thirdtest&quot;,
+    &quot;DB009|start_applies|budget_total_post&quot;,
+    &quot;DB009|start_applies|budget_total_pre&quot;,
+    &quot;DB009|start_applies|budget_travel&quot;,
+    &quot;DB009|start_applies|match_amount&quot;,
+    &quot;DB009|start_applies|profit_rate_post&quot;,
+    &quot;DB009|start_applies|profit_rate_pre&quot;,
+    &quot;DB009|start_applies|reserve_budget&quot;,
+    &quot;DB009|start_applies|share_cost&quot;,
+    &quot;DB009|start_apply_budgets|amount&quot;,
+    &quot;DB009|tasks|feedback_cycle&quot;,
+    &quot;DB010|alert_logs|created_at&quot;,
+    &quot;DB010|alerts|created_at&quot;,
+    &quot;DB010|alerts|occurred_at&quot;,
+    &quot;DB010|app_visits|last_at&quot;,
+    &quot;DB010|approval_logs|created_at&quot;,
+    &quot;DB010|approval_urges|created_at&quot;,
+    &quot;DB010|approvals|created_at&quot;,
+    &quot;DB010|approvals|due_at&quot;,
+    &quot;DB010|approvals|finished_at&quot;,
+    &quot;DB010|audit_logs|created_at&quot;,
+    &quot;DB010|challenges|expires_at&quot;,
+    &quot;DB010|customers|created_at&quot;,
+    &quot;DB010|doc_versions|created_at&quot;,
+    &quot;DB010|documents|effective_at&quot;,
+    &quot;DB010|documents|updated_at&quot;,
+    &quot;DB010|exec_items|created_at&quot;,
+    &quot;DB010|manuals|updated_at&quot;,
+    &quot;DB010|notice_reads|read_at&quot;,
+    &quot;DB010|notices|created_at&quot;,
+    &quot;DB010|notices|effective_at&quot;,
+    &quot;DB010|notices|expire_at&quot;,
+    &quot;DB010|notices|recalled_at&quot;,
+    &quot;DB010|opp_requests|approved_at&quot;,
+    &quot;DB010|opp_requests|created_at&quot;,
+    &quot;DB010|opp_requests|submitted_at&quot;,
+    &quot;DB010|opp_requests|updated_at&quot;,
+    &quot;DB010|opp_status_logs|created_at&quot;,
+    &quot;DB010|opportunities|created_at&quot;,
+    &quot;DB010|opportunities|last_active_at&quot;,
+    &quot;DB010|opportunities|updated_at&quot;,
+    &quot;DB010|project_costs|created_at&quot;,
+    &quot;DB010|project_costs|occurred_at&quot;,
+    &quot;DB010|purchase_requests|created_at&quot;,
+    &quot;DB010|purchase_requests|finished_at&quot;,
+    &quot;DB010|purchase_requests|submitted_at&quot;,
+    &quot;DB010|purchase_requests|updated_at&quot;,
+    &quot;DB010|releases|released_at&quot;,
+    &quot;DB010|report_templates|created_at&quot;,
+    &quot;DB010|request_logs|created_at&quot;,
+    &quot;DB010|requests|created_at&quot;,
+    &quot;DB010|requests|finished_at&quot;,
+    &quot;DB010|reserve_attachments|created_at&quot;,
+    &quot;DB010|reserve_handovers|created_at&quot;,
+    &quot;DB010|reserve_members|created_at&quot;,
+    &quot;DB010|reserve_projects|closed_at&quot;,
+    &quot;DB010|reserve_projects|created_at&quot;,
+    &quot;DB010|reserve_projects|deleted_at&quot;,
+    &quot;DB010|reserve_projects|updated_at&quot;,
+    &quot;DB010|reserve_requests|created_at&quot;,
+    &quot;DB010|reserve_requests|decided_at&quot;,
+    &quot;DB010|reserve_requests|submitted_at&quot;,
+    &quot;DB010|reserve_requests|updated_at&quot;,
+    &quot;DB010|reserve_status_logs|created_at&quot;,
+    &quot;DB010|roles|created_at&quot;,
+    &quot;DB010|sd_seq|updated_at&quot;,
+    &quot;DB010|sessions|created_at&quot;,
+    &quot;DB010|sessions|expires_at&quot;,
+    &quot;DB010|start_applies|approved_at&quot;,
+    &quot;DB010|start_applies|created_at&quot;,
+    &quot;DB010|start_applies|submitted_at&quot;,
+    &quot;DB010|start_applies|updated_at&quot;,
+    &quot;DB010|start_apply_attachments|created_at&quot;,
+    &quot;DB010|task_attachments|created_at&quot;,
+    &quot;DB010|task_evaluations|created_at&quot;,
+    &quot;DB010|task_flows|created_at&quot;,
+    &quot;DB010|task_progress|confirmed_at&quot;,
+    &quot;DB010|task_progress|created_at&quot;,
+    &quot;DB010|tasks|created_at&quot;,
+    &quot;DB010|tasks|done_at&quot;,
+    &quot;DB010|tasks|due_at&quot;,
+    &quot;DB010|tasks|launched_at&quot;,
+    &quot;DB010|tasks|updated_at&quot;,
+    &quot;DB010|users|created_at&quot;,
+    &quot;DB010|users|joined_at&quot;,
+    &quot;DB010|visit_plans|created_at&quot;,
+    &quot;DB010|visit_plans|updated_at&quot;,
+    &quot;DB010|visits|created_at&quot;,
+    &quot;DB010|visits|updated_at&quot;,
+    &quot;DB010|wf_inst|finished_at&quot;,
+    &quot;DB010|wf_inst|started_at&quot;,
+    &quot;DB010|wf_log|created_at&quot;,
+    &quot;DB010|wf_task|created_at&quot;,
+    &quot;DB010|wf_task|due_at&quot;,
+    &quot;DB010|wf_task|finished_at&quot;,
+    &quot;DB010|workflows|created_at&quot;,
+    &quot;DB010|workflows|published_at&quot;,
+    &quot;DB011|approval_logs|idx_approval_logs&quot;,
+    &quot;DB011|audit_logs|idx_audit_user&quot;,
+    &quot;DB011|opp_requests|uq_opp_requests_open&quot;,
+    &quot;DB011|opp_status_logs|idx_opp_status_logs&quot;,
+    &quot;DB011|opportunities|idx_opps_dept&quot;,
+    &quot;DB011|opportunities|idx_opps_owner&quot;,
+    &quot;DB011|reserve_attachments|idx_reserve_attach_proj&quot;,
+    &quot;DB011|reserve_projects|idx_reserve_dept&quot;,
+    &quot;DB011|reserve_projects|idx_reserve_manager&quot;,
+    &quot;DB011|reserve_requests|uq_reserve_requests_open&quot;,
+    &quot;DB011|reserve_status_logs|idx_reserve_logs_proj&quot;,
+    &quot;DB011|start_apply_attachments|idx_start_attach_apply&quot;,
+    &quot;DB011|start_apply_budgets|idx_start_budgets_apply&quot;,
+    &quot;DB011|start_apply_milestones|idx_start_milestones_apply&quot;,
+    &quot;DB011|start_apply_outcomes|idx_start_outcomes_apply&quot;,
+    &quot;DB011|task_attachments|idx_task_attach_task&quot;,
+    &quot;DB011|tasks|uq_tasks_biz&quot;,
+    &quot;DB011|visit_contacts|idx_visit_contacts&quot;,
+    &quot;DB015|alerts|code&quot;,
+    &quot;DB015|approvals|code&quot;,
+    &quot;DB015|apps|code&quot;,
+    &quot;DB015|contracts|code&quot;,
+    &quot;DB015|customers|code&quot;,
+    &quot;DB015|dict_types|code&quot;,
+    &quot;DB015|documents|code&quot;,
+    &quot;DB015|exec_items|exec_code&quot;,
+    &quot;DB015|integrations|code&quot;,
+    &quot;DB015|opportunities|no&quot;,
+    &quot;DB015|orgs|code&quot;,
+    &quot;DB015|posts|code&quot;,
+    &quot;DB015|projects|code&quot;,
+    &quot;DB015|purchase_requests|no&quot;,
+    &quot;DB015|requests|no&quot;,
+    &quot;DB015|reserve_projects|no&quot;,
+    &quot;DB015|roles|code&quot;,
+    &quot;DB015|sd_alert_rule|code&quot;,
+    &quot;DB015|sd_calendar|cal_date&quot;,
+    &quot;DB015|start_applies|no&quot;,
+    &quot;DB015|task_evaluations|task_id&quot;,
+    &quot;DB015|tasks|code&quot;,
+    &quot;DB015|users|account&quot;,
+    &quot;DB015|users|code&quot;,
+    &quot;DB015|visit_plans|no&quot;,
+    &quot;DB015|visits|no&quot;,
+    &quot;DB017|alerts|idx_alerts_status&quot;,
+    &quot;DB017|notices|idx_notices_status&quot;,
+    &quot;DB018|&lt;跨表&gt;|level&quot;,
+    &quot;DB018|&lt;跨表&gt;|target&quot;,
+    &quot;DB018|&lt;跨表&gt;|version&quot;
+  ]
+}
+</code></pre>
+
+  <p class="src">域归属登记全文　<code>db/domain-map.json</code>　93 行 / 8,488 字节　sha256 前 12 位 <code>cf27018ed6c8</code></p>
+<pre><code>{
+  &quot;$note&quot;: &quot;存量 71 张表的域归属登记。status=建议 表示按业务语义可直接归域；status=待定 表示需要业务/DBA 拍板（规范 9 域里没有对应归属，或跨域共用）。改表名时以本文件为准，lint 与重命名脚本都从这里读。&quot;,
+  &quot;domains&quot;: {
+    &quot;hr&quot;: &quot;人员域 — 人员、组织、角色、权限&quot;,
+    &quot;prj&quot;: &quot;项目域 — 立项到交付全生命周期（含储备、开工、结项）&quot;,
+    &quot;devops&quot;: &quot;研发运营域 — 研发过程、产品、技术资料&quot;,
+    &quot;public&quot;: &quot;公共域 — 任务、流程、规则、字典、门户、通知等通用能力&quot;,
+    &quot;contract&quot;: &quot;合同域 — 起草、签订、变更、回款&quot;,
+    &quot;mktg&quot;: &quot;市场营销域 — 市场活动、线索、商机、拜访&quot;,
+    &quot;mat&quot;: &quot;物资域 — 采购、库存、领用&quot;,
+    &quot;fin&quot;: &quot;财务域 — 费用核算、资金收付&quot;,
+    &quot;ast&quot;: &quot;资产域 — 固定资产与无形资产（本系统当前无表）&quot;
+  },
+  &quot;tables&quot;: {
+    &quot;orgs&quot;: { &quot;domain&quot;: &quot;hr&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;hr_org&quot; },
+    &quot;users&quot;: { &quot;domain&quot;: &quot;hr&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;hr_user&quot; },
+    &quot;roles&quot;: { &quot;domain&quot;: &quot;hr&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;hr_role&quot; },
+    &quot;user_roles&quot;: { &quot;domain&quot;: &quot;hr&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;hr_user_role_rel&quot; },
+    &quot;role_permissions&quot;: { &quot;domain&quot;: &quot;hr&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;hr_role_perm_rel&quot; },
+
+    &quot;projects&quot;: { &quot;domain&quot;: &quot;prj&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;prj_project&quot;, &quot;note&quot;: &quot;看板影子表，方案 V1.0 决定改空壳+视图喂数，可能不迁移&quot; },
+    &quot;project_costs&quot;: { &quot;domain&quot;: &quot;prj&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;prj_project_cost&quot; },
+    &quot;reserve_projects&quot;: { &quot;domain&quot;: &quot;prj&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;prj_reserve&quot; },
+    &quot;reserve_members&quot;: { &quot;domain&quot;: &quot;prj&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;prj_reserve_member_rel&quot; },
+    &quot;reserve_attachments&quot;: { &quot;domain&quot;: &quot;prj&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;prj_reserve_attach_rel&quot; },
+    &quot;reserve_handovers&quot;: { &quot;domain&quot;: &quot;prj&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;prj_reserve_handover&quot; },
+    &quot;reserve_requests&quot;: { &quot;domain&quot;: &quot;prj&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;prj_reserve_request&quot; },
+    &quot;reserve_status_logs&quot;: { &quot;domain&quot;: &quot;prj&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;prj_reserve_status_log&quot; },
+    &quot;start_applies&quot;: { &quot;domain&quot;: &quot;prj&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;prj_start_apply&quot; },
+    &quot;start_apply_attachments&quot;: { &quot;domain&quot;: &quot;prj&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;prj_start_apply_attach_rel&quot; },
+    &quot;start_apply_budgets&quot;: { &quot;domain&quot;: &quot;prj&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;prj_start_apply_budget&quot; },
+    &quot;start_apply_milestones&quot;: { &quot;domain&quot;: &quot;prj&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;prj_start_apply_milestone&quot; },
+    &quot;start_apply_outcomes&quot;: { &quot;domain&quot;: &quot;prj&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;prj_start_apply_outcome&quot; },
+
+    &quot;contracts&quot;: { &quot;domain&quot;: &quot;contract&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;contract_main&quot;, &quot;note&quot;: &quot;看板影子表，同 projects 的处置方式&quot; },
+
+    &quot;opportunities&quot;: { &quot;domain&quot;: &quot;mktg&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;mktg_opp&quot; },
+    &quot;opp_requests&quot;: { &quot;domain&quot;: &quot;mktg&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;mktg_opp_request&quot; },
+    &quot;opp_status_logs&quot;: { &quot;domain&quot;: &quot;mktg&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;mktg_opp_status_log&quot; },
+    &quot;visit_plans&quot;: { &quot;domain&quot;: &quot;mktg&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;mktg_visit_plan&quot; },
+    &quot;visits&quot;: { &quot;domain&quot;: &quot;mktg&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;mktg_visit&quot; },
+    &quot;visit_contacts&quot;: { &quot;domain&quot;: &quot;mktg&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;mktg_visit_contact_rel&quot; },
+    &quot;customers&quot;: { &quot;domain&quot;: &quot;mktg&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;mktg_customer&quot;, &quot;note&quot;: &quot;客户是跨域主数据（合同、项目、物资都引用），也可考虑放 public 或独立主数据域&quot; },
+
+    &quot;materials&quot;: { &quot;domain&quot;: &quot;mat&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;mat_material&quot; },
+    &quot;purchase_requests&quot;: { &quot;domain&quot;: &quot;mat&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;mat_purchase_request&quot; },
+
+    &quot;tasks&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_task&quot; },
+    &quot;task_attachments&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_task_attach_rel&quot; },
+    &quot;task_evaluations&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_task_eval&quot; },
+    &quot;task_flows&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_task_flow&quot; },
+    &quot;task_members&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_task_member_rel&quot; },
+    &quot;task_progress&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_task_progress&quot; },
+    &quot;approvals&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_approval&quot; },
+    &quot;approval_logs&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_approval_log&quot; },
+    &quot;approval_urges&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_approval_urge&quot; },
+    &quot;workflows&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_workflow&quot; },
+    &quot;workflow_nodes&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_workflow_node&quot; },
+    &quot;wf_inst&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_wf_inst&quot; },
+    &quot;wf_log&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_wf_log&quot; },
+    &quot;wf_task&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_wf_task&quot; },
+    &quot;notices&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_notice&quot; },
+    &quot;notice_reads&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_notice_read&quot; },
+    &quot;alerts&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_alert&quot; },
+    &quot;alert_logs&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_alert_log&quot; },
+    &quot;sd_alert_rule&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_alert_rule_cfg&quot; },
+    &quot;sd_calendar&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_calendar_cfg&quot; },
+    &quot;sd_seq&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_seq_cfg&quot; },
+    &quot;dict_types&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_dict_type_cfg&quot; },
+    &quot;dict_items&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_dict_item_cfg&quot; },
+    &quot;apps&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_app&quot; },
+    &quot;app_visits&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_app_visit_log&quot; },
+    &quot;shortcuts&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_shortcut&quot; },
+    &quot;sessions&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;public_session&quot;, &quot;note&quot;: &quot;登录会话，是否作为业务表纳入物理模型需确认&quot; },
+    &quot;audit_logs&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_audit_log&quot; },
+    &quot;requests&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;public_request&quot;, &quot;note&quot;: &quot;通用申请单，需确认是否并入审批流&quot; },
+    &quot;request_logs&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;public_request_log&quot;, &quot;note&quot;: &quot;同上&quot; },
+    &quot;report_templates&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;public_report_tpl_cfg&quot; },
+    &quot;metrics&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;public_metric&quot;, &quot;note&quot;: &quot;看板指标，也可能归 fin（经营核算口径）&quot; },
+    &quot;integrations&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;public_integration_cfg&quot;, &quot;note&quot;: &quot;外部系统集成配置&quot; },
+    &quot;documents&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;public_document&quot;, &quot;note&quot;: &quot;知识库文档；也可归 devops（技术资料）&quot; },
+    &quot;doc_versions&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;public_document_version_his&quot;, &quot;note&quot;: &quot;同上&quot; },
+    &quot;post_knowledge&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;public_post_knowledge&quot;, &quot;note&quot;: &quot;制度文档知识库，归属同 documents&quot; },
+    &quot;posts&quot;: { &quot;domain&quot;: &quot;public&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;public_post&quot;, &quot;note&quot;: &quot;同上&quot; },
+
+    &quot;releases&quot;: { &quot;domain&quot;: &quot;devops&quot;, &quot;status&quot;: &quot;建议&quot;, &quot;target&quot;: &quot;devops_release&quot; },
+    &quot;exec_items&quot;: { &quot;domain&quot;: &quot;devops&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;devops_exec_item&quot;, &quot;note&quot;: &quot;执行项，需确认属研发执行还是通用任务&quot; },
+    &quot;challenges&quot;: { &quot;domain&quot;: &quot;devops&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;devops_challenge&quot;, &quot;note&quot;: &quot;技术攻关，需确认&quot; },
+    &quot;manuals&quot;: { &quot;domain&quot;: &quot;devops&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;devops_manual&quot;, &quot;note&quot;: &quot;手册/文档，需确认&quot; },
+    &quot;collab&quot;: { &quot;domain&quot;: &quot;devops&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;devops_collab&quot;, &quot;note&quot;: &quot;协作记录，需确认&quot; },
+    &quot;outsourcing&quot;: { &quot;domain&quot;: &quot;mat&quot;, &quot;status&quot;: &quot;待定&quot;, &quot;target&quot;: &quot;mat_outsourcing&quot;, &quot;note&quot;: &quot;外包，可能归 mat（采购）或 devops（研发外包）&quot; }
+  }
+}
+</code></pre>
+
+  <div class="verdict"><h4>本章判断</h4><p>两份数据合起来才构成「当前状态」的唯一定义：<code>domain-map</code> 说的是「应该叫什么」，<code>baseline</code> 说的是「现在错在哪」。任何一份单独存在都会被误用——只有映射会以为已经改好了，只有基线会不知道目标在哪儿。</p></div>
+</section>
+
+<section id="s07" data-nav="入口与说明">
+  <h2><span class="num">07</span>入口与说明</h2>
+  <p class="sub">一条命令、一份人读的说明、一份审计底稿。</p>
+
+  <p><code>check.sh</code> 是这套工件唯一的对外接口。四步的顺序有讲究：先跑两份骨架（<strong>验证检查器自己还认得出合规写法</strong>），再跑存量棘轮（验证没有新增），最后跑域归属目标名（验证改名方案可行）。如果第一步就红，说明是检查器坏了，不是代码坏了——这个顺序能在三十秒内区分「规则有问题」和「代码有问题」。</p>
+
+  <p>搬家之后加了一段路径探测：脚本原来写死「往上一级、再往下三级找 <code>app/lib/schema.ts</code>」，现在先试「与本目录同级的 <code>app/</code>」，再退旧路径；都找不到就 <code>exit 2</code> 并提示用 <code>APP_SCHEMA=</code> 指定。<strong>这一步不能省略成静默跳过</strong>——跳过会让第三步看起来通过，而实际上一条存量都没检查。</p>
+
+  <p class="src">入口脚本全文　<code>db/check.sh</code>　42 行 / 1,768 字节　sha256 前 12 位 <code>9f60903c5d75</code></p>
+<pre><code>#!/bin/sh
+# 数据库规范的唯一检查入口。本地跑这一条，CI 跑同一条。
+# 用法：sh db/check.sh        （任意目录都可，脚本自己定位）
+# 退出码非 0 即阻断提交。
+set -e
+HERE=$(cd &quot;$(dirname &quot;$0&quot;)&quot; &amp;&amp; pwd)
+ROOT=$(cd &quot;$HERE/..&quot; &amp;&amp; pwd)
+cd &quot;$HERE&quot;
+
+# 既有原型的 schema：本目录与 app/ 同级（数据库设计规范/db 与 系统基础框架及通用功能/app）。
+# 换工程、或本目录被搬动时用 APP_SCHEMA=... 覆盖；找不到就明确报错，不要静默跳过存量棘轮。
+if [ -z &quot;$APP_SCHEMA&quot; ]; then
+    for candidate in &quot;$ROOT/../app/lib/schema.ts&quot; &quot;$ROOT/../../系统基础框架及通用功能/app/lib/schema.ts&quot;; do
+        [ -f &quot;$candidate&quot; ] &amp;&amp; APP_SCHEMA=&quot;$candidate&quot; &amp;&amp; break
+    done
+fi
+if [ -z &quot;$APP_SCHEMA&quot; ] || [ ! -f &quot;$APP_SCHEMA&quot; ]; then
+    echo &quot;找不到既有 schema，请用 APP_SCHEMA=&lt;path&gt; 指定&quot; &gt;&amp;2
+    exit 2
+fi
+
+echo &quot;[1/4] 参考骨架 · MySQL 方言（新表照抄它）&quot;
+python3 lint_sql.py sql/prj_project.mysql.sql --dialect mysql
+
+echo
+echo &quot;[2/4] 参考骨架 · SQLite 方言（原型库照抄它）&quot;
+python3 lint_sql.py sql/prj_project.sqlite.sql --dialect sqlite
+
+echo
+echo &quot;[3/4] 存量棘轮 · 既有 lib/schema.ts（基线内放行，新增违规阻断）&quot;
+python3 lint_sql.py &quot;$APP_SCHEMA&quot; --dialect sqlite --baseline baseline.json --ratchet --quiet
+
+echo
+echo &quot;[4/4] 域归属目标表名（建议口径：放宽实体下划线）&quot;
+python3 lint_sql.py --domain-map domain-map.json --dialect mysql --relaxed --quiet
+
+echo
+echo &quot;按规范 2.1 字面执行（严格口径）的代价，供口径确认时引用：&quot;
+python3 lint_sql.py --domain-map domain-map.json --dialect mysql --quiet | grep -E &#x27;^DB00|阻断项&#x27; || true
+
+echo
+echo &quot;全部通过。&quot;
+</code></pre>
+
+  <p class="src">工件说明全文　<code>db/README.md</code>　67 行 / 3,906 字节　sha256 前 12 位 <code>215308a37040</code></p>
+<pre><code># db/ —— 把数据库规范变成会失败的检查
+
+这里放的不是文档，是**让智能体写不出不合规建表语句的护栏**。
+
+规范原文：`../../../公司新一代运营管理数字化系统数据库物理模型设计规范_V1.2.pdf`
+方案正文：`../docs/数据库物理模型AI原生落地方案V1.0.md`
+基线审计：`reports/baseline-audit-2026-12-12.md`
+
+```
+db/
+├── rules.json        规范 1:1 投影成机器可读（9 域码、后缀、长度、类型、索引规则、方言映射）
+├── lint_sql.py       检查器：解析 DDL → 18 条规则 → 阻断/告警；支持棘轮
+├── baseline.json     存量冻结（612 条既有违规，只许减少）
+├── domain-map.json   71 张存量表的域归属登记与目标表名（含 17 张待定）
+├── check.sh          唯一检查入口（本地跑这条，CI 跑同一条）
+└── sql/
+    ├── prj_project.mysql.sql    参考骨架（MySQL 8 / 达梦兼容模式），零违规
+    └── prj_project.sqlite.sql   同一实体的 SQLite 实现，零违规，已在 sqlite3 实跑
+```
+
+## 怎么用
+
+```bash
+sh db/check.sh          # 四步：MySQL 骨架 → SQLite 骨架 → 存量棘轮 → 域归属
+```
+
+单独用：
+
+```bash
+python3 db/lint_sql.py 某文件.sql --dialect mysql        # 检新写的 MySQL 建表
+python3 db/lint_sql.py ../app/lib/schema.ts --dialect sqlite   # 检既有 SQLite schema
+python3 db/lint_sql.py --domain-map db/domain-map.json --dialect mysql --relaxed
+python3 db/lint_sql.py xxx.sql --baseline db/baseline.json --ratchet   # 只拦新增
+python3 db/lint_sql.py xxx.sql --json                    # 给 CI / 编辑器用
+```
+
+## 三条设计原则
+
+1. **规范只写一次，检查只认一份。** 改规范 → 改 `rules.json` → 重跑 → 更新审计数字。
+   规则和原文的对应关系写在方案 §10 附录。规则表与规范漂移时，`rules.json` 的 `proxy.coverage`
+   字段会告诉你哪几条是故意没挂（需人工判断的那部分）。
+2. **存量冻结，增量从严。** 71 张既有表 584 条违规，一条都不许新增，也不要求一次改完。
+   `--ratchet` 只拦基线之外的新违规；存量整改一批，就从 `baseline.json` 里删一批，
+   **文件只允许变短**。
+3. **两种口径显式并存。** 规范 2.1「实体词汇连写」在严格口径下会让 29 个表名不可读，
+   所以 `--relaxed`（允许实体多词用下划线）是默认建议口径，严格口径保留给口径确认后启用。
+   一个开关，不靠文档口头约定。
+
+## 新增一张表的正确顺序
+
+1. `domain-map.json` 里登记：原表名（若改造既有表）或新表名 → 域 + 目标名 + 状态。
+2. 抄 `sql/prj_project.{mysql,sqlite}.sql` 的结构，只换实体词与业务字段。
+3. `sh db/check.sh` —— 红就改，直到绿。不要用 `--baseline` 给自己开豁免。
+
+## 已知边界（别指望它拦住）
+
+| 不检查 | 原因 | 替代手段 |
+|---|---|---|
+| COMMENT 里的取值含义是否正确 | 语义 | 评审：枚举字段必须列全码值 |
+| 索引是否匹配真实查询模式 | 需要运行数据 | 评审 + `EXPLAIN`：慢查询反推索引 |
+| 单表数据量与分区策略 | 运行时 | 容量评审（规范只说「大表 DDL 低峰期」） |
+| MySQL DDL 是否真能建成功 | 本机无 MySQL 实例 | 交付前在测试库实跑一次 `mysql &lt; ddl` |
+| 事务边界是否覆盖跨表写 | 需要调用图分析 | 下一版 lint 的待办，当前靠评审 |
+| 敏感字段是否加密 | 语义 | 评审 + 字段清单（手机号/身份证） |
+
+最后一条尤其要记住：**lint 绿 ≠ 设计对**。它保证的是「命名、类型、通用字段、索引形态」这四类
+机器能判的事，业务正确性仍然要靠 §8 里那三个人工审查点。
+</code></pre>
+
+  <p>审计报告是这套工件里唯一的「叙述件全文」。保留它是因为它承载了方案正文里放不下的东西：12 条待拍板问题的原始表述、每条结论对应的复算命令、以及哪些「合规」其实是巧合（主键 71/71 合规，但那只是原型恰好都用 <code>id INTEGER PRIMARY KEY</code>）。</p>
+
+  <p class="src">审计报告全文　<code>db/reports/baseline-audit-2026-12-12.md</code>　191 行 / 10,481 字节　sha256 前 12 位 <code>3df60a43d43e</code></p>
+<pre><code># 数据库规范基线审计（实测）
+
+审计对象：`系统基础框架及通用功能/app/lib/schema.ts`（既有 71 张表的建表语句，SQLite 方言）
+审计工具：`db/lint_sql.py` + `db/rules.json`（规范 V1.2 机器化投影）
+审计时间：2026-12-12　审计人：军舰
+
+口径说明：这是**存量基线**，不是整改结果。目的是把「规范落地还差多少」变成可复算的数字，
+并在 `db/baseline.json` 里冻结，之后只允许减少、不允许新增（棘轮）。
+
+---
+
+## 0 一页数字
+
+| 维度 | 实测 | 规范要求 | 合规率 |
+|---|---|---|---|
+| 表数 / 索引数 | 71 / 45 | —— | —— |
+| 表名域前缀 | 0 张带 9 个域码之一 | `{域}_{实体}` | **0 / 71** |
+| 通用字段（5 个） | 67 张一个都没有，4 张各缺部分 | 5 个必带 | **0 / 71** |
+| 时间字段命名 | 47 张表 86 个 `*_at` | `*_time` / `*_date` | 0 / 86 |
+| 金额字段类型 | 17 张表 44 个 `REAL` | `DECIMAL(18,2)`，禁浮点 | 0 / 44 |
+| 索引命名 | 3 个用 `uq_`，15 个未内嵌表名 | `uk_` / `idx_{表}_{字段}` | 27 / 45 |
+| 主键 | 71 张表全有 | 每表必须有 | **71 / 71** ✅ |
+| 外键 | 0 个 | 禁止外键 | **71 / 71** ✅ |
+| 阻断项合计 | **584 error / 28 warn** | —— | —— |
+
+两条规范原文它本来就做对了（主键全覆盖、零外键），说明这批代码的作者有基本素养；
+问题集中在**命名体系**和**类型体系**，这两样恰好是最难事后改的东西。
+
+---
+
+## 1 表名：71 张表，没有一个域前缀
+
+现有前缀是自造的一套（50 个不同首段）：`reserve` 6 张、`task` 5 张、`start_apply` 5 张、
+`wf` 3 张、`sd` 3 张……与规范 9 个域码（`hr/prj/devops/public/contract/mktg/mat/fin/ast`）**零交集**。
+
+监管上这不是「改名」问题，是「数据资产无法按主题域归类」问题：规范第 3.1 节给域码的唯一
+目的就是让库表能挂到数据架构上（SG-CIM 对齐），前缀不对等于整库缺失归类标签。
+
+`db/domain-map.json` 已把 71 张表逐张登记了归属域与目标表名：
+
+| 域 | 张数 | 代表表 |
+|---|---|---|
+| public 公共域 | 37 | `tasks` `approvals` `wf_*` `notices` `dict_*` `apps` |
+| prj 项目域 | 13 | `reserve_*` `start_apply_*` `projects` `project_costs` |
+| mktg 市场营销域 | 7 | `opportunities` `visits` `visit_plans` `customers` |
+| hr 人员域 | 5 | `users` `orgs` `roles` `user_roles` `role_permissions` |
+| devops 研发运营域 | 5 | `releases` `manuals` `collab` `challenges` `exec_items` |
+| mat 物资域 | 3 | `materials` `purchase_requests` `outsourcing` |
+| contract 合同域 | 1 | `contracts` |
+| fin 财务域 | **0** | —— |
+| ast 资产域 | **0** | —— |
+
+两个零：财务域、资产域在当前实现里**一张表都没有**（成本归集挂在 `prj` 下，没有独立的
+费用/资金/资产对象）。规范把 fin/ast 立成一级域，而系统里没有对应物——这一条要甲方确认
+是「规划预留」还是「我们漏建了」。
+
+另有 **17 张标为「待定」**（客户主数据、知识库文档、看板指标、通用申请单、集成配置等），
+它们的归属在规范 9 域里没有唯一解，需要业务/DBA 拍板，登记在 `domain-map.json` 的 `status` 字段。
+
+### 1.1 严格按规范 2.1 执行，29 个目标表名不合法
+
+规范 2.1 要求「实体各词汇编码直接连写、不使用下划线」。按这条字面执行：
+
+```
+prj_project_cost         → 必须写成 prj_projectcost 或 prj_project_costcfg（后者语义错）
+mktg_opp_status_log      → prj 域下三层实体词，下划线数 3 &gt; 允许 2
+public_dict_type_cfg     → 同上
+```
+
+`db/lint_sql.py --domain-map db/domain-map.json` 严格口径报 **29 条 DB003**；放宽口径（允许实体
+多词用下划线）报 **0 条**。这是规范自身的一处内部冲突（详见方案 §6 Q1），不是实现方的错。
+
+---
+
+## 2 通用字段：67 张表一个都没有
+
+规范 3.2 要求所有业务表带 `create_time / update_time / create_by / update_by / version`。
+
+实测：
+
+- `create_time` 出现 **0** 次，`update_time` **0** 次，`create_by` **0** 次，`update_by` **0** 次，`version` **4** 次（且只在流程相关表）。
+- 实际用的是 `created_at`（39 张表）、`updated_at`（12 张表）——名字差一个词，语义差三件事：**没有「谁改的」、没有乐观锁、没有统一的写入时间出口**。
+
+后果不是美观问题：
+
+1. **审计断层**：`approval_logs` 有审批人，但任何业务表的 UPDATE 都查不到操作人。规范加
+   `update_by` 就是为了这一条。
+2. **并发覆盖**：92 处 UPDATE 里没有一处带版本号条件，两个人同时改同一张储备项目，
+   后写的静默覆盖先写的。
+3. **`version` 已被占用**：4 张表现已使用 `version`，含义都是**业务版本号**（`workflows` 是流程版本
+   INTEGER；`releases` / `documents` / `doc_versions` 是文档版本 TEXT）；方案 V1.0 还计划用 `version`
+   区分预算「评前/评后」。这些与规范 3.2 的乐观锁 `version INT DEFAULT 0` **同名不同义**——落地前必须
+   先改名（建议业务版本号统一为 `*_version_no`），否则乐观锁永远加不上去。
+
+---
+
+## 3 时间字段：86 个 `*_at`，且没有时区约定
+
+`created_at` 39、`updated_at` 12、`finished_at` 5、`submitted_at` 4、`due_at` 3、`effective_at` 2、
+`occurred_at` 2、`expires_at` 2……共 47 张表 86 处。
+
+规范 2.2 明确「时间字段以 `_time`/`_date` 结尾」。改名是纯机械动作，但**真正的坑不是名字**：
+
+规范全篇没有写时区。项目已经因此踩过一次：2026-12-12 票据 19 复盘记录「日期用本地 `localYmd`
+（服务端 `now()` 是本地时间），`toISOString()` 跨午夜差一天」。所以规范落地必须补一条
+**存储口径**：全库 `DATETIME` 一律存 `Asia/Shanghai` 本地时间，应用层只留一个 `nowLocal()` 出口，
+禁止 `toISOString()` 直接入库。这条不在规范里，但不写进规则，下一个智能体一定会再犯一次。
+
+---
+
+## 4 金额：44 个字段用浮点存钱
+
+17 张表 44 个字段用 `REAL`，包括：
+
+```
+reserve_projects.budget_staff_regular / budget_travel / budget_total_pre / budget_total_post
+start_apply_budgets.budget_total / contract_amount
+project_costs.amount
+contracts.amount_ex_tax / amount_inc_tax
+start_applies.share_ratio / split_ratio
+```
+
+规范 2.4「金额必须使用 DECIMAL(M,D)，禁止 FLOAT/DOUBLE，避免精度丢失」。SQLite 的 `REAL` 就是
+IEEE754 双精度，与 MySQL `DOUBLE` **完全等价**——所以这不是方言差异，是跨库成立的违规。
+
+风险具体在哪：`share_ratio`（分摊比例）与 `split_ratio` 要做「合计必须等于 100%」的校验，
+浮点累加 `33.33 + 33.33 + 33.34 = 99.99999999999999`，校验会红；转承揽金额按比例分摊后
+各项之和与总额不等，对账差几分钱。这类误差在演示里看不出来，在财务口径上是硬伤。
+
+修法（写入方案 §5）：MySQL 用 `DECIMAL(18,2)`，SQLite 用**整数分**（`INTEGER`，单位 0.01 元），
+由 repository 层乘除 100 —— 两端都不丢精度，且 SQLite 侧仍是整数运算，性能反而更好。
+
+---
+
+## 5 索引：45 个里 18 个命名不合规，还有一处重复声明
+
+- 唯一索引用了 `uq_`（3 个）：`uq_tasks_biz` `uq_opp_requests_open` `uq_reserve_requests_open`。规范是 `uk_`。
+- 15 个索引名没有内嵌表名或字段：`idx_opps_dept`（表是 `opportunities`）、`idx_approval_logs`
+  （表是 `approval_logs`，缺字段段）、`idx_visits_opp` 等。
+- 25 张表用**行内 `UNIQUE`** 表达唯一约束，MySQL 会用列名当索引名（`code`、`no`…），
+  既不合 `uk_` 命名，也查不出属于哪张表。
+- 有一处**重复声明**：`CREATE INDEX IF NOT EXISTS idx_start_applies_applicant ON start_applies(applicant_id, id);` 连续出现两次。
+- 唯一索引名与表名对不上的还有 `uq_tasks_biz` 建在 `tasks(biz_type, biz_id) WHERE biz_id IS NOT NULL` 上
+  —— 部分索引，MySQL 8 不支持 `WHERE` 子句的部分索引，**迁库时会直接失败**（这是方言差异里唯一会硬报错的一条）。
+- 2 个索引建在低区分度字段上（`notices.status`、`alerts.status`），规范 2.3 明确禁止单独建。
+
+---
+
+## 6 一致性：没有外键，也没有事务
+
+规范 2.5 把一致性责任从数据库挪到代码：「不创建外键，通过代码逻辑、事务控制等方式保证数据一致性」。
+
+现状：**0 个外键**（合规）、**33 处 `DELETE FROM`**、**92 处 `UPDATE`**，而只有 **6 处**显式事务
+（`BEGIN` / `transaction(`）。
+
+这意味着「无外键 + 事务边界稀疏」的组合：一条业务链里先删子表再删主表、或先写台账再写成本，
+中间失败就是脏数据，且没有任何机制会告诉你。规范把护栏拆了，却没要求补上——这一条要在
+方案里补成硬约束：**涉及两张表以上的写操作必须在同一事务内**，并写进 lint 的下一版
+（静态检测跨表写是否被事务包裹）。
+
+---
+
+## 7 规范围度：这套规则今天拦得住什么
+
+`db/check.sh` 四步全绿（参考骨架双方言 0 违规、存量 612 条基线放行、新增 0、域归属放宽口径 0）。
+用一张故意写坏的新表验证拦截效果：
+
+```sql
+CREATE TABLE IF NOT EXISTS bad_table (
+  id INTEGER PRIMARY KEY,
+  amount REAL,
+  created_at TEXT
+);
+```
+
+报出 **9 条**：1 条域前缀、5 条通用字段、1 条金额浮点、1 条 `*_at` 命名、1 条层级（未带后缀）。
+
+这就是规范落地后智能体拿到的反馈：它写错，命令立刻红，错误信息直接告诉它该怎么改。
+
+---
+
+## 8 复算方式
+
+```bash
+sh db/check.sh                                              # 四步全量（含存量棘轮）
+python3 db/lint_sql.py ../app/lib/schema.ts --dialect sqlite                            # 存量明细（本目录与 app/ 同级）
+python3 db/lint_sql.py --domain-map db/domain-map.json --dialect mysql                    # 目标表名严格口径
+python3 db/lint_sql.py --domain-map db/domain-map.json --dialect mysql --relaxed          # 建议口径
+```
+
+改规范 → 改 `db/rules.json` → 重跑 → 更新本文件的数字。数字和规范必须能对上，否则文档立刻过期。
+</code></pre>
+
+  <div class="verdict"><h4>本章判断</h4><p>入口脚本要能被「不读文档的人」直接跑通，说明文档要能被「不读脚本的人」看懂同一件事。两者重复的部分（四步顺序）应当只在 <code>check.sh</code> 里维护，README 只引用不复述。</p></div>
+</section>
+
+<section id="s08" data-nav="维护规则">
+  <h2><span class="num">08</span>维护规则与复算</h2>
+  <p class="sub">这份文档内嵌了全文，所以它必须说明自己不是真源。</p>
+
+  <p>把九个文件的全文放进一份 HTML，代价是<strong>它必然过期</strong>。任何一次改 <code>db/</code>，本文档里的代码块就与磁盘不一致。所以定位必须写死：本文档是<strong>某一时刻的完整快照</strong>，真源永远是 <code>db/</code> 目录下的文件。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 300" role="img" aria-label="真源与快照的单向关系">
+        <rect x="52" y="60" width="380" height="150" rx="10" fill="#FFFFFF" stroke="#2F6FB0" stroke-width="1.4"/>
+        <text x="242" y="92" text-anchor="middle" font-size="14" fill="#1F5288">真源</text>
+        <text x="242" y="120" text-anchor="middle" font-size="12" fill="#16181D">db/ 下的九个文件</text>
+        <text x="242" y="146" text-anchor="middle" font-size="11" fill="#4A505A">可执行、可复算、被 CI 读取</text>
+        <text x="242" y="176" text-anchor="middle" font-size="11" fill="#4A505A">改它 = 改行为</text>
+
+        <rect x="528" y="60" width="380" height="150" rx="10" fill="#FBFAF7" stroke="#B45309" stroke-width="1.4" stroke-dasharray="6 4"/>
+        <text x="718" y="92" text-anchor="middle" font-size="14" fill="#8F3F06">快照</text>
+        <text x="718" y="120" text-anchor="middle" font-size="12" fill="#16181D">本文档内嵌的全文</text>
+        <text x="718" y="146" text-anchor="middle" font-size="11" fill="#4A505A">只读、有指纹、用于交付与评审</text>
+        <text x="718" y="176" text-anchor="middle" font-size="11" fill="#4A505A">改它 = 什么都不会发生</text>
+
+        <line x1="436" y1="135" x2="520" y2="135" stroke="#4A505A" stroke-width="1.4"/>
+        <polygon points="528,135 518,130 518,140" fill="#4A505A"/>
+        <text x="478" y="120" text-anchor="middle" font-size="11" fill="#4A505A">生成</text>
+
+        <text x="52" y="242" font-size="11" fill="#4A505A">单向：改 db/ 后重跑生成脚本，快照随之更新。反向不成立——不要把 HTML 里的代码块复制回 db/。</text>
+        <text x="52" y="264" font-size="11" fill="#4A505A">判定方法：看第 8 章的 sha256 前 12 位，与磁盘文件对不上就是快照过期。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 4 · 真源与快照。</b>箭头只有一条。评审时用快照省去翻九个文件，落地时只认 <code>db/</code>。</figcaption>
+  </figure>
+
+  <p>九个文件的指纹（与本章代码块同源，可逐字节比对）：</p>
+
+  <div class="tw">
+  <table>
+    <thead><tr><th>文件</th><th class="num">行</th><th class="num">字节</th><th>sha256 前 12 位</th></tr></thead>
+    <tbody>
+            <tr><td><code>db/rules.json</code></td><td class="num">264</td><td class="num">6,325</td><td><code>9741d7c7f82c</code></td></tr>
+      <tr><td><code>db/lint_sql.py</code></td><td class="num">595</td><td class="num">25,513</td><td><code>719b27e56b0c</code></td></tr>
+      <tr><td><code>db/baseline.json</code></td><td class="num">637</td><td class="num">21,869</td><td><code>ac7ab1ae6989</code></td></tr>
+      <tr><td><code>db/domain-map.json</code></td><td class="num">93</td><td class="num">8,488</td><td><code>cf27018ed6c8</code></td></tr>
+      <tr><td><code>db/check.sh</code></td><td class="num">42</td><td class="num">1,768</td><td><code>9f60903c5d75</code></td></tr>
+      <tr><td><code>db/README.md</code></td><td class="num">67</td><td class="num">3,906</td><td><code>215308a37040</code></td></tr>
+      <tr><td><code>db/sql/prj_project.mysql.sql</code></td><td class="num">42</td><td class="num">3,569</td><td><code>b39948be0dad</code></td></tr>
+      <tr><td><code>db/sql/prj_project.sqlite.sql</code></td><td class="num">48</td><td class="num">3,625</td><td><code>225bee0b97eb</code></td></tr>
+      <tr><td><code>db/reports/baseline-audit-2026-12-12.md</code></td><td class="num">191</td><td class="num">10,481</td><td><code>3df60a43d43e</code></td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <p>核验命令（在 <code>数据库设计规范/</code> 目录下执行，与上表逐行比对）：</p>
+
+<pre><code>sh db/check.sh                                  # 四步全绿
+python3 db/lint_sql.py ../app/lib/schema.ts --dialect sqlite          # 存量明细
+python3 db/lint_sql.py --domain-map db/domain-map.json --relaxed      # 目标表名（建议口径）
+shasum -a 256 db/rules.json db/lint_sql.py db/baseline.json           # 指纹</code></pre>
+
+  <div class="callout">
+    <p><b>三条维护纪律</b></p>
+    <p>1. 改 <code>rules.json</code> 必须同步跑一遍全部检查，并更新第 8 章指纹与第 2 章清单——否则数字立刻对不上。<br>
+       2. 改 <code>baseline.json</code> 只允许通过 <code>--write-baseline</code> 重算，不允许手改明细。<br>
+       3. 改表名必须先改 <code>domain-map.json</code>，再改 DDL；顺序反了会出现「检查通过但映射陈旧」。</p>
+  </div>
+
+  <div class="verdict"><h4>本章判断</h4><p>这份文档的完整度是可以自证的：任何人拿到它，照着第 8 章的命令重跑，能得到与正文完全一致的数字。做不到这一点，它就从「快照」退化成「传说」。</p></div>
+</section>
+
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>把数据库规范编译成执行护栏</span>
+    <span class="copy">© 2026 研发中心</span>
+  </div>
+</footer>
+
+</body>
+</html>
