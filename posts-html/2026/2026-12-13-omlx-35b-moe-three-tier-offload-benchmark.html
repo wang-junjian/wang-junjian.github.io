@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="64GB M2 Max 实测 Qwen4 35B MoE 三档卸载：全常驻 90.3 tok/s，只卸 n-gram 省 12GB 仍保 86.7，4 路并发反而高 29%；再卸专家单路掉到 27.1、首字 3.8 秒，说明卸载要挑访问模式。">
+<meta name="keywords" content="omlx, qwen4-35b-moe, ssd-offload, apple-silicon, mlx, batch-inference">
+<meta name="author" content="军舰">
+<meta name="date" content="2026-12-13">
+<title>64GB Mac 跑 35B MoE：三档卸载策略实测</title>
+<style>
+  :root{
+    --bg:#FBFAF8; --surface:#FFFFFF; --ink:#171A1F; --ink2:#3D444E; --muted:#767C88;
+    --line:#E8E4DC; --accent:#0E7490; --good:#047857; --bad:#BE123C; --warn:#B45309;
+    --code-bg:#161A20; --code-ink:#D7DEE8;
+    --mono:"SF Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:system-ui,-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    font-size:17px; line-height:1.75; letter-spacing:.01em;
+    font-variant-numeric:tabular-nums;
+  }
+  .wrap{max-width:760px;margin:0 auto;padding:0 22px}
+  a{color:var(--accent);text-decoration:none;border-bottom:1px solid rgba(14,116,144,.25)}
+  a:hover{border-bottom-color:var(--accent)}
+
+  /* ---------- 英雄区 ---------- */
+  .hero{padding:64px 0 40px;border-bottom:1px solid var(--line)}
+  .kicker{display:inline-block;font-size:13px;letter-spacing:.14em;color:var(--accent);
+    background:rgba(14,116,144,.08);border:1px solid rgba(14,116,144,.18);
+    padding:5px 12px;border-radius:999px;margin-bottom:22px}
+  h1{font-size:42px;line-height:1.25;letter-spacing:-.02em;margin:0 0 18px;font-weight:800}
+  .lead{font-size:19px;color:var(--ink2);margin:0 0 32px;line-height:1.7}
+  .lead strong{color:var(--ink);font-weight:700}
+  .kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:8px}
+  .kpi{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:18px 16px 16px;
+    display:flex;flex-direction:column;gap:4px;position:relative;overflow:hidden}
+  .kpi:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--accent)}
+  .kpi.b:before{background:var(--good)} .kpi.c:before{background:var(--bad)}
+  .kpi .num{font-size:32px;font-weight:800;letter-spacing:-.02em;line-height:1.1}
+  .kpi .tag{font-size:12px;color:var(--muted);letter-spacing:.06em}
+  .kpi .unit{font-size:13px;color:var(--muted);margin-left:2px;font-weight:500}
+
+  /* ---------- 吸顶目录 ---------- */
+  .toc{position:sticky;top:0;z-index:20;background:rgba(251,250,248,.92);
+    backdrop-filter:saturate(180%) blur(10px);border-bottom:1px solid var(--line)}
+  .toc-inner{max-width:760px;margin:0 auto;padding:0 22px;display:flex;gap:6px;overflow-x:auto;
+    scrollbar-width:none}
+  .toc-inner::-webkit-scrollbar{display:none}
+  .toc a{flex:0 0 auto;font-size:13.5px;color:var(--muted);border:none;padding:13px 8px;
+    border-bottom:2px solid transparent;white-space:nowrap}
+  .toc a:hover{color:var(--ink);border-bottom-color:rgba(14,116,144,.35)}
+
+  /* ---------- 正文 ---------- */
+  main{padding:8px 0 40px}
+  section{padding:44px 0;border-bottom:1px solid var(--line)}
+  section:last-of-type{border-bottom:none}
+  .sec-label{font-size:12px;letter-spacing:.16em;color:var(--accent);font-weight:700;margin-bottom:10px}
+  h2{font-size:27px;line-height:1.35;letter-spacing:-.01em;margin:0 0 18px;font-weight:750}
+  h3{font-size:18px;margin:32px 0 10px;font-weight:700}
+  p{margin:0 0 16px;color:var(--ink2)}
+  p strong{color:var(--ink)}
+  ul,ol{margin:0 0 16px;padding-left:22px;color:var(--ink2)}
+  li{margin:6px 0}
+  li strong{color:var(--ink)}
+
+  .callout{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--accent);
+    border-radius:0 12px 12px 0;padding:16px 18px;margin:22px 0}
+  .callout p:last-child{margin-bottom:0}
+  .callout .t{font-size:13px;letter-spacing:.1em;color:var(--accent);font-weight:700;margin-bottom:6px;display:block}
+
+  /* ---------- 表格 ---------- */
+  .table-wrap{overflow-x:auto;margin:20px 0 8px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+  table{border-collapse:collapse;width:100%;font-size:14.5px;min-width:520px}
+  th,td{padding:11px 14px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+  th{font-size:12.5px;letter-spacing:.06em;color:var(--muted);font-weight:600;background:#FCFBF9}
+  tbody tr:last-child td{border-bottom:none}
+  td.num,th.num{text-align:right}
+  .rowhead{font-weight:600;color:var(--ink)}
+  .on{color:var(--good);font-weight:600}
+  .off{color:var(--muted)}
+  .hl{background:rgba(4,120,87,.055)}
+  .cap{font-size:13px;color:var(--muted);margin:0 0 20px}
+  table.plain{table-layout:fixed}
+  table.plain th,table.plain td{white-space:normal;word-break:break-word}
+  table.plain td:first-child{width:104px}
+  table.wrap3{table-layout:auto;min-width:0}
+  table.wrap3 td:first-child{width:38%}
+  table.wrap3 td:nth-child(2){width:24%;white-space:nowrap}
+
+  /* ---------- 图表 ---------- */
+  figure{margin:24px 0 10px;background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:18px 16px 10px}
+  figure svg{width:100%;height:auto;display:block}
+  figcaption{font-size:13px;color:var(--muted);margin-top:6px;padding:0 2px}
+
+  /* ---------- 代码 / 日志 ---------- */
+  pre{background:var(--code-bg);color:var(--code-ink);border-radius:12px;padding:16px 18px;
+    overflow-x:auto;font-family:var(--mono);font-size:13px;line-height:1.65;margin:16px 0}
+  code{font-family:var(--mono);font-size:.9em;background:rgba(14,116,144,.08);
+    padding:1px 5px;border-radius:4px;color:#0B5E75}
+  pre code{background:none;padding:0;color:inherit;font-size:inherit}
+  details{background:var(--surface);border:1px solid var(--line);border-radius:12px;
+    margin:14px 0;overflow:hidden}
+  details summary{cursor:pointer;padding:13px 16px;font-size:14.5px;font-weight:600;color:var(--ink);
+    list-style:none;display:flex;align-items:center;gap:8px}
+  details summary::-webkit-details-marker{display:none}
+  details summary:before{content:"▸";color:var(--accent);font-size:12px;transition:transform .15s}
+  details[open] summary:before{transform:rotate(90deg)}
+  details pre{margin:0;border-radius:0}
+
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:18px 0}
+  .box{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .box .h{font-size:13px;letter-spacing:.08em;color:var(--muted);margin-bottom:6px;display:block}
+  .box .v{font-size:22px;font-weight:700;display:block;margin-bottom:4px}
+  .box .d{font-size:13.5px;color:var(--muted);display:block;line-height:1.6}
+
+  footer{padding:30px 0 60px;color:var(--muted);font-size:13px}
+  footer p{margin:0 0 6px;color:var(--muted)}
+
+  @media (max-width:640px){
+    body{font-size:16.5px}
+    .hero{padding:44px 0 30px}
+    h1{font-size:31px}
+    .lead{font-size:17px}
+    .kpis{grid-template-columns:1fr;gap:10px}
+    .kpi{flex-direction:row;align-items:baseline;gap:10px;padding:14px 16px}
+    .kpi .num{font-size:26px}
+    h2{font-size:23px}
+    .grid2{grid-template-columns:1fr}
+    section{padding:34px 0}
+  }
+  @media print{
+    .toc{display:none} body{background:#fff}
+    section{page-break-inside:avoid}
+  }
+</style>
+</head>
+<body>
+
+<!-- ===== 英雄区 ===== -->
+<header class="hero">
+  <div class="wrap">
+    <span class="kicker">oMLX 实测 · Apple Silicon</span>
+    <h1>把 Qwen4 35B MoE 塞进 64GB Mac：<br>三档卸载策略，单路差 3.3 倍</h1>
+    <p class="lead">同一台 M2 Max、同一个模型、同一套采样参数，只改“把什么放到 SSD”，
+      得到三个完全不同的结果。<strong>最快的单路配置不是最划算的配置</strong>——
+      单路只慢 4% 的那档，4 路并发反而高出 29%。</p>
+    <div class="kpis">
+      <div class="kpi">
+        <span class="tag">A · 全常驻</span>
+        <span class="num">90.3<span class="unit">tok/s</span></span>
+        <span class="tag">峰值 33.9 GB</span>
+      </div>
+      <div class="kpi b">
+        <span class="tag">B · 只卸 n-gram</span>
+        <span class="num">86.7<span class="unit">tok/s</span></span>
+        <span class="tag">峰值 22.0 GB</span>
+      </div>
+      <div class="kpi c">
+        <span class="tag">C · 再卸专家</span>
+        <span class="num">27.1<span class="unit">tok/s</span></span>
+        <span class="tag">峰值 13.2 GB</span>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- ===== 目录 ===== -->
+<nav class="toc" aria-label="目录">
+  <div class="toc-inner">
+    <a href="#tldr">结论</a>
+    <a href="#env">环境</a>
+    <a href="#config">配置</a>
+    <a href="#result">结果</a>
+    <a href="#why">为什么</a>
+    <a href="#concurrent">并发</a>
+    <a href="#howto">复现</a>
+    <a href="#appendix">附录</a>
+  </div>
+</nav>
+
+<main class="wrap">
+
+  <!-- ===== 1. TL;DR ===== -->
+  <section id="tldr">
+    <div class="sec-label">01 / 结论</div>
+    <h2>三句话说完</h2>
+
+    <div class="callout">
+      <span class="t">一、单路最快，不等于最划算</span>
+      <p>全部常驻内存时单路 90.3 tok/s 确实是三档里最快的，但它吃掉 33.9 GB，
+        在 64 GB 机器上把内存顶到保护线上。代价是 4 路并发只有 <strong>1.14×</strong> 加速。</p>
+    </div>
+
+    <div class="callout" style="border-left-color:var(--good)">
+      <span class="t" style="color:var(--good)">二、甜点在中间：只把 n-gram 放 SSD</span>
+      <p>单路 86.7 tok/s，只掉 <strong>4%</strong>，内存省下 <strong>12 GB</strong>；
+        而释放出来的余量让 4 路并发从 103.2 涨到 <strong>133.3</strong>（1.54×），比全常驻高 29%。</p>
+    </div>
+
+    <div class="callout" style="border-left-color:var(--bad)">
+      <span class="t" style="color:var(--bad)">三、MoE 专家不能卸</span>
+      <p>再往下把一半专家也扔到 SSD，内存压到 13.2 GB，但单路掉到 <strong>27.1</strong>（−70%）、
+        首字延迟 3.8 秒。省下的 8.8 GB 不值这个价。</p>
+    </div>
+
+    <p>原因不在“SSD 慢”，而在<strong>访问模式</strong>：n-gram 是查表，一个 token 只读几 KB；
+      专家是每个 token 都要重新读一遍的热权重，一缺页就是硬等磁盘。</p>
+  </section>
+
+  <!-- ===== 2. 环境 ===== -->
+  <section id="env">
+    <div class="sec-label">02 / 环境</div>
+    <h2>测试环境与变量</h2>
+
+    <div class="table-wrap">
+      <table class="plain">
+        <tbody>
+          <tr><td class="rowhead">机器</td><td>MacBook Pro · M2 Max · 64 GB 统一内存 · 38 核 GPU · macOS 26.5.2</td></tr>
+          <tr><td class="rowhead">模型</td><td>Qwen4-35B-A3B-oQ4e-mtp（34.44 GB，40 层，256 专家 / 每 token 激活 8 个）</td></tr>
+          <tr><td class="rowhead">推理框架</td><td>oMLX（Apple Silicon 原生 MLX 服务，菜单栏版）</td></tr>
+          <tr><td class="rowhead">加速</td><td>Lightning MTP 开启（自适应最大深度，模型默认）</td></tr>
+          <tr><td class="rowhead">采样</td><td>温度 1.0 · top_p 0.95 · top_k 20 · 思考模式开启 · 上下文窗口 32K</td></tr>
+          <tr><td class="rowhead">基准方式</td><td>oMLX 内置吞吐量基准：代码（Python）语料，1K / 4K 输入，生成 128 token，批次 1× / 2× / 4×，Warm-up Quick 32</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="cap">三档之间只改“内存节省”里的两个卸载开关，其余全部固定。</p>
+
+    <div class="grid2">
+      <div class="box">
+        <span class="h">单路指标定义</span>
+        <span class="v">TTFT / TPOT</span>
+        <span class="d">TTFT 是首字延迟；TPOT 是每个 token 的平均间隔，1 ÷ TPOT 就是生成速度。</span>
+      </div>
+      <div class="box">
+        <span class="h">并发指标定义</span>
+        <span class="v">加速比</span>
+        <span class="d">4 路并发合计吞吐 ÷ 单路吞吐。1.0× 表示批处理完全没摊薄，只是排队。</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 3. 配置 ===== -->
+  <section id="config">
+    <div class="sec-label">03 / 配置</div>
+    <h2>三档配置矩阵</h2>
+    <p>差异只有两个开关。TurboQuant KV 三档都关着，说明下面所有结论都不是 KV 量化带来的。</p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>开关</th>
+            <th class="num">A 全常驻</th>
+            <th class="num">B 只卸 n-gram</th>
+            <th class="num">C 再卸专家</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td class="rowhead">SSD N-gram 卸载</td><td class="num off">关</td><td class="num on">开</td><td class="num on">开</td></tr>
+          <tr><td class="rowhead">MoE 专家卸载</td><td class="num off">关</td><td class="num off">关</td><td class="num on">开（常驻 50%）</td></tr>
+          <tr><td class="rowhead">TurboQuant KV</td><td class="num off">关</td><td class="num off">关</td><td class="num off">关</td></tr>
+          <tr><td class="rowhead">Lightning MTP</td><td class="num on">开</td><td class="num on">开</td><td class="num on">开</td></tr>
+          <tr><td class="rowhead">思考模式</td><td class="num on">开</td><td class="num on">开</td><td class="num on">开</td></tr>
+          <tr><td class="rowhead">上下文窗口</td><td class="num">32K</td><td class="num">32K</td><td class="num">32K</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="cap">“常驻 50%”指 256 个专家里保留一半在内存，其余按需从 SSD 流式加载。</p>
+  </section>
+
+  <!-- ===== 4. 结果 ===== -->
+  <section id="result">
+    <div class="sec-label">04 / 结果</div>
+    <h2>实测数据</h2>
+
+    <figure>
+      <svg viewBox="0 0 640 220" role="img" aria-label="单路生成速度对比：A 90.3，B 86.7，C 27.1 tok/s">
+        <g font-family="system-ui,-apple-system,PingFang SC,sans-serif">
+          <text x="0" y="14" font-size="12" fill="#767C88">单路生成速度（tok/s，1K 输入 / 128 token 输出）</text>
+
+          <text x="112" y="62" font-size="12" fill="#3D444E" text-anchor="end">A 全常驻</text>
+          <rect x="122" y="46" width="404" height="24" rx="6" fill="#EDEAE4"/>
+          <rect x="122" y="46" width="365" height="24" rx="6" fill="#0E7490" opacity="0.85"/>
+          <text x="497" y="64" font-size="13" fill="#171A1F" font-weight="700">90.3</text>
+
+          <text x="112" y="112" font-size="12" fill="#047857" text-anchor="end" font-weight="600">B 只卸 n-gram</text>
+          <rect x="122" y="96" width="404" height="24" rx="6" fill="#EDEAE4"/>
+          <rect x="122" y="96" width="350" height="24" rx="6" fill="#047857" opacity="0.9"/>
+          <text x="482" y="114" font-size="13" fill="#047857" font-weight="700">86.7</text>
+
+          <text x="112" y="162" font-size="12" fill="#3D444E" text-anchor="end">C 再卸专家</text>
+          <rect x="122" y="146" width="404" height="24" rx="6" fill="#EDEAE4"/>
+          <rect x="122" y="146" width="110" height="24" rx="6" fill="#BE123C" opacity="0.85"/>
+          <text x="242" y="164" font-size="13" fill="#BE123C" font-weight="700">27.1</text>
+
+          <line x1="122" y1="192" x2="526" y2="192" stroke="#E8E4DC"/>
+          <text x="122" y="210" font-size="11" fill="#767C88">0</text>
+          <text x="324" y="210" font-size="11" fill="#767C88" text-anchor="middle">50</text>
+          <text x="526" y="210" font-size="11" fill="#767C88" text-anchor="end">100</text>
+        </g>
+      </svg>
+      <figcaption>单路速度：A 与 B 只差 4%，C 直接掉到三分之一。</figcaption>
+    </figure>
+
+    <figure>
+      <svg viewBox="0 0 640 330" role="img" aria-label="内存与速度关系：A 33.9GB 90.3tok/s，B 22.0GB 86.7tok/s，C 13.2GB 27.1tok/s">
+        <g font-family="system-ui,-apple-system,PingFang SC,sans-serif">
+          <text x="0" y="14" font-size="12" fill="#767C88">峰值内存（GB）与单路速度（tok/s）</text>
+          <!-- 网格 -->
+          <g stroke="#EFECE6" stroke-width="1">
+            <line x1="56" y1="40" x2="616" y2="40"/>
+            <line x1="56" y1="107" x2="616" y2="107"/>
+            <line x1="56" y1="174" x2="616" y2="174"/>
+            <line x1="56" y1="240" x2="616" y2="240"/>
+          </g>
+          <g stroke="#E8E4DC" stroke-width="1">
+            <line x1="56" y1="24" x2="56" y2="286"/>
+            <line x1="56" y1="286" x2="616" y2="286"/>
+          </g>
+          <g font-size="11" fill="#767C88">
+            <text x="48" y="44" text-anchor="end">90</text>
+            <text x="48" y="111" text-anchor="end">70</text>
+            <text x="48" y="178" text-anchor="end">50</text>
+            <text x="48" y="244" text-anchor="end">30</text>
+            <text x="56" y="304" text-anchor="middle">12</text>
+            <text x="197" y="304" text-anchor="middle">18</text>
+            <text x="338" y="304" text-anchor="middle">24</text>
+            <text x="479" y="304" text-anchor="middle">30</text>
+            <text x="616" y="304" text-anchor="middle">36</text>
+            <text x="336" y="324" text-anchor="middle">峰值内存 GB</text>
+          </g>
+          <!-- 连接线 -->
+          <polyline points="84,252 291,52 571,40" fill="none" stroke="#0E7490" stroke-width="1.5"
+                    stroke-dasharray="4 4" opacity="0.4"/>
+          <!-- 点 -->
+          <circle cx="571" cy="40" r="7" fill="#0E7490"/>
+          <circle cx="291" cy="52" r="7" fill="#047857"/>
+          <circle cx="84" cy="252" r="7" fill="#BE123C"/>
+          <g font-size="12.5" font-weight="700">
+            <text x="571" y="28" text-anchor="middle" fill="#0E7490">A 33.9GB · 90.3</text>
+            <text x="291" y="40" text-anchor="middle" fill="#047857">B 22.0GB · 86.7</text>
+            <text x="84" y="238" text-anchor="start" fill="#BE123C">C 13.2GB · 27.1</text>
+          </g>
+          <g>
+            <rect x="316" y="74" width="76" height="24" rx="12" fill="#047857" opacity="0.12"/>
+            <text x="354" y="91" font-size="12" fill="#047857" text-anchor="middle" font-weight="600">甜点区</text>
+          </g>
+        </g>
+      </svg>
+      <figcaption>横轴内存、纵轴速度：曲线在 B 点之前几乎是平的，过了 B 才开始用速度换内存。</figcaption>
+    </figure>
+
+    <h3>单请求明细</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>配置 / 输入</th>
+            <th class="num">TTFT</th>
+            <th class="num">TPOT</th>
+            <th class="num">提示处理</th>
+            <th class="num">生成</th>
+            <th class="num">峰值内存</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td class="rowhead">A · 1K</td><td class="num">1247.8 ms</td><td class="num">11.2 ms</td><td class="num">820.7</td><td class="num">90.3</td><td class="num">33.9 GB</td></tr>
+          <tr><td class="rowhead">A · 4K</td><td class="num">4810.7 ms</td><td class="num">12.4 ms</td><td class="num">851.4</td><td class="num">81.1</td><td class="num">34.3 GB</td></tr>
+          <tr class="hl"><td class="rowhead">B · 1K</td><td class="num">1648.6 ms</td><td class="num">11.6 ms</td><td class="num">621.1</td><td class="num">86.7</td><td class="num">22.0 GB</td></tr>
+          <tr class="hl"><td class="rowhead">B · 4K</td><td class="num">5366.7 ms</td><td class="num">12.8 ms</td><td class="num">763.2</td><td class="num">78.7</td><td class="num">22.4 GB</td></tr>
+          <tr><td class="rowhead">C · 1K</td><td class="num">3803.3 ms</td><td class="num">37.2 ms</td><td class="num">269.2</td><td class="num">27.1</td><td class="num">13.2 GB</td></tr>
+          <tr><td class="rowhead">C · 4K</td><td class="num">7009.5 ms</td><td class="num">36.7 ms</td><td class="num">584.4</td><td class="num">27.4</td><td class="num">13.9 GB</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="cap">单位：TTFT 毫秒、TPOT 毫秒、提示处理与生成 tok/s。</p>
+
+    <h3>批处理（连续批处理，每路 128 token）</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>配置</th>
+            <th class="num">1× 基准</th>
+            <th class="num">2×</th>
+            <th class="num">4×</th>
+            <th class="num">4× 加速比</th>
+            <th class="num">4× 峰值内存</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td class="rowhead">A 全常驻</td><td class="num">90.3</td><td class="num">95.9<span style="color:var(--muted)">（1.06×）</span></td><td class="num">103.2</td><td class="num">1.14×</td><td class="num">34.3 GB</td></tr>
+          <tr class="hl"><td class="rowhead">B 只卸 n-gram</td><td class="num">86.7</td><td class="num">104.6<span style="color:var(--muted)">（1.21×）</span></td><td class="num">133.3</td><td class="num on">1.54×</td><td class="num">22.4 GB</td></tr>
+          <tr><td class="rowhead">C 再卸专家</td><td class="num">27.1</td><td class="num">41.4<span style="color:var(--muted)">（1.53×）</span></td><td class="num">54.0</td><td class="num">1.99×</td><td class="num">13.9 GB</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="cap">单位 tok/s。加速比 = 多路合计吞吐 ÷ 单路吞吐；C 的加速比最高，但基数只有 27。</p>
+
+    <div class="callout">
+      <span class="t">最值得注意的一行</span>
+      <p>全常驻（A）的 4 路并发只有 1.14×，而只卸 n-gram（B）有 1.54×。
+        <strong>同一台机器、同一模型，少用 12 GB 内存反而多出 30 tok/s 的总吞吐。</strong></p>
+    </div>
+  </section>
+
+  <!-- ===== 5. 为什么 ===== -->
+  <section id="why">
+    <div class="sec-label">05 / 机制</div>
+    <h2>为什么会这样</h2>
+
+    <h3>先看每个 token 要读多少数据</h3>
+    <p>生成一个 token 时，模型并不是“过一遍全部 35B”，而是只激活其中一小部分。但这“一小部分”的绝对量差别巨大：</p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>读取对象</th><th class="num">每 token 读取量</th><th>性质</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="rowhead">激活的 MoE 专家</td><td class="num">约 0.5 GB</td><td>每个 token 重新读一遍</td></tr>
+          <tr><td class="rowhead">输出层 lm_head</td><td class="num">约 0.25 GB</td><td>248K 词表 × 2048 维，4bit</td></tr>
+          <tr><td class="rowhead">n-gram 查表（PLE）</td><td class="num">约 3 KB</td><td>只读命中的那几行</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="cap">按 8 个专家 × 3 个矩阵 × 2048×512 参数 × 4bit × 40 层估算。</p>
+
+    <p>专家和 n-gram 的读取量差了<strong>五个数量级</strong>。所以同样是把数据搬到 SSD 上：</p>
+    <ul>
+      <li><strong>n-gram</strong>：每 token 几 KB，即使每次都真去磁盘捞，也就几百微秒，占 11 ms 的零头——这解释了 B 只掉 4%。</li>
+      <li><strong>专家</strong>：每 token 要看几百 MB，是真正的关键路径。C 保留一半专家后仍有约 250 MB 要走 SSD，按内置 NVMe 实际读速折算，正好是 30–40 ms/token，对上实测的 TPOT 37.2 ms。</li>
+    </ul>
+    <p>换句话说：<strong>C 的速度就是 SSD 的顺序读速</strong>，不是模型算得慢。</p>
+
+    <h3>再看内存是怎么被卡住的</h3>
+    <p>M2 Max 是统一内存，GPU 用的缓冲区会被 wired 锁住、不参与换页和压缩。生成过程中抓的一次内存快照：</p>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>指标</th><th class="num">数值</th><th>含义</th></tr></thead>
+        <tbody>
+          <tr><td class="rowhead">Pages wired</td><td class="num">38.6 GB</td><td>已被 GPU 锁定，动不了</td></tr>
+          <tr><td class="rowhead">free</td><td class="num">0.5 GB</td><td>基本榨干</td></tr>
+          <tr><td class="rowhead">inactive</td><td class="num">8.2 GB</td><td>文件缓存，唯一还能回收的部分</td></tr>
+          <tr><td class="rowhead">active</td><td class="num">8.3 GB</td><td>其他应用的匿名内存</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>oMLX 会给自己算一条上限，规则是三者取最小：</p>
+    <pre><code>静态上限 = 总内存 − 档位预留   = 64 − 5.1 = 58.9 GB
+Metal 上限 = Apple 给的 GPU 工作集 = 51.8 GB
+动态上限 = 自己已占用 + 可回收 − 预留
+         = 35.4 + (0.5 + 8.2 + 0.25×8.3) − 5.1
+         ≈ 38.9 GB        ← 实际生效的是这一条</code></pre>
+
+    <p>关键在于<strong>动态上限算的是“还能回收多少”，不是“总共有多少”</strong>。模型一装进去就占掉 35 GB 且是 wired，
+      free 立刻掉到 0.5 GB，剩下可回收的只有那 8 GB 文件缓存。所以上限永远只比当前占用高几 GB，
+      <strong>关掉其他应用也救不回来</strong>——那些应用总共才占 8.3 GB。</p>
+
+    <h3>为什么 PLE 会被强制扔到 SSD</h3>
+    <p>加载时刻的上限只有 32.2 GB，而模型主体按判定需要满足：</p>
+    <pre><code>resident ÷ 1.05 ≈ 35.2 GB  ≤  ceiling × 0.9
+→ 需要 ceiling ≥ 39.1 GB 才能常驻
+
+当时 32.2 GB，差 6.9 GB → 触发强制卸载</code></pre>
+
+    <p>日志原话（可展开看）：</p>
+
+    <details>
+      <summary>server.log：PLE 被强制卸载的那一行</summary>
+      <pre><code>Qwen4-Exp PLE forced to SSD for Qwen4-35B-A3B-oQ4e-mtp:
+resident 37.0GB leaves no room to serve prompts under the
+32.2GB memory ceiling (mmap needs 23.5GB).
+Decode will be roughly 2.5x slower than a resident load.</code></pre>
+    </details>
+
+    <p>这也说明：<strong>A 档之所以能 90.3，是因为它侥幸在限额边缘把主体全装进了内存；B 档是主动把最不敏感的那部分搬走，
+      换来确定性。</strong></p>
+
+    <h3>MTP 在这套账里的位置</h3>
+    <p>Lightning MTP 用模型自带的预测头一次草拟多个 token，再让主模型一次性验证，所以日志里的
+      <code>tok/cycle</code> 稳定在 1.85–2.19，接受率 63–77%。深度 3 几乎从不被接受（0/2、0/1），
+      实际有效深度就是 2。这部分收益三档都一样，不是差异来源。</p>
+  </section>
+
+  <!-- ===== 6. 并发 ===== -->
+  <section id="concurrent">
+    <div class="sec-label">06 / 并发</div>
+    <h2>为什么并发反而变快</h2>
+
+    <p>批处理的理想状态是“一次读权重、算多个 token”，读得越满越划算。但这一切的前提是<strong>内存不踩线</strong>。</p>
+
+    <p>在 A 档，模型占 34 GB、软阈值只比它高 1 GB，于是每几十秒就出现一次压力等级抖动：</p>
+
+    <details>
+      <summary>server.log：一天里 45 次 ok → soft → hard 抖动</summary>
+      <pre><code>Memory pressure: ok   -> soft (current=35.3GB, soft=34.9GB)
+Memory pressure: soft -> hard (current=36.8GB, hard=36.6GB)
+Memory pressure: hard -> ok   (current=33.6GB)
+Memory pressure: ok   -> soft (current=35.9GB, soft=34.7GB)
+...</code></pre>
+    </details>
+
+    <p>每次进入 soft，调度器会暂停接纳新请求并驱逐缓存块；进入 hard 会中断在途请求。
+      4 路并发本来应该互相摊薄权重读取，结果被这些中断切成一段一段，最后只跑出 1.14×。</p>
+
+    <p>B 档把内存压到 22 GB，软阈值之上留出十几 GB 余量，压力事件基本消失
+      ——0.5 GB 的 n-gram 读取代价，换来的是<strong>批处理真的能并行</strong>。这就是 133.3 的来历。</p>
+
+    <div class="callout" style="border-left-color:var(--warn)">
+      <span class="t" style="color:var(--warn)">一个容易踩的误区</span>
+      <p>很多人看到 C 档加速比 1.99× 最高，就以为“越卸越快”。但 1.99× 是从 27.1 的基数上算出来的，
+        合计只有 54。加速比是相对值，看绝对值才有意义。</p>
+    </div>
+  </section>
+
+  <!-- ===== 7. 复现 ===== -->
+  <section id="howto">
+    <div class="sec-label">07 / 复现</div>
+    <h2>怎么调出这三档</h2>
+
+    <ol>
+      <li><strong>打开模型设置</strong>：oMLX 管理后台 → 模型 → 选中 <code>Qwen4-35B-A3B-oQ4e-mtp</code> → 「内存节省」。</li>
+      <li><strong>选档</strong>：
+        <ul>
+          <li>A：两个卸载开关都关（模型会尽量全常驻）。</li>
+          <li>B：只开「SSD N-gram 卸载」，专家卸载保持关闭。</li>
+          <li>C：两个都开，常驻专家比例填 50%。</li>
+        </ul>
+      </li>
+      <li><strong>改完必须重新加载模型</strong>。PLE 的驻留判定只在加载时跑一次，不重载不会生效。</li>
+      <li><strong>跑基准</strong>：基准测试 → 吞吐量 → 上下文 1K + 4K、生成长度 128、批次 1/2/4、Warm-up Quick。</li>
+      <li><strong>看日志确认状态</strong>（这是最可靠的一步）：
+        <pre><code>grep -E "PLE forced to SSD|MTP path activated|Memory pressure" \
+  ~/.omlx/logs/server.log | tail -20</code></pre>
+        出现 <code>PLE forced to SSD</code> 说明 n-gram 在走磁盘；出现 <code>MTP path activated</code> 说明加速生效。
+      </li>
+    </ol>
+
+    <h3>选择建议</h3>
+    <div class="table-wrap">
+      <table class="plain wrap3">
+        <thead><tr><th>你的场景</th><th>建议档位</th><th>理由</th></tr></thead>
+        <tbody>
+          <tr><td class="rowhead">一个人交互式用，追求首字快</td><td>A 全常驻</td><td>首字 1.25 s，比 B 快 0.4 s</td></tr>
+          <tr><td class="rowhead">要给多个 agent / 多会话同时供模型</td><td class="on">B 只卸 n-gram</td><td>4 路合计 133.3，且内存留有余量不抖</td></tr>
+          <tr><td class="rowhead">机器还要同时跑别的模型</td><td>C（并接受 27 tok/s）</td><td>只占 13 GB，用速度换共存</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>两个容易误解的点</h3>
+    <ul>
+      <li><strong>调内存保护档位不是万能钥匙。</strong>把 balanced 改成 custom 能提高上限，但真正卡住你的往往是
+        Apple 的 Metal 工作集上限（这台机器 51.8 GB）和“可回收内存”这条动态规则。</li>
+      <li><strong><code>iogpu.wired_limit_mb</code> 别乱设。</strong>它当前是 0（用系统默认，实际额度 51.8 GB）。
+        设成 48 GB 反而比现在更低；只有在想把上限推到 52 GB 以上时，才需要按日志提示的值去调。</li>
+    </ul>
+  </section>
+
+  <!-- ===== 8. 附录 ===== -->
+  <section id="appendix">
+    <div class="sec-label">08 / 附录</div>
+    <h2>原始记录</h2>
+
+    <details>
+      <summary>三档完整基准结果（含端到端与吞吐量字段）</summary>
+      <pre><code>A 全常驻
+  PP 1,024   TTFT 1247.8ms  TPOT 11.2ms  提示 820.7  生成 90.3  峰值 33.9GB
+  PP 4,096   TTFT 4810.7ms  TPOT 12.4ms  提示 851.4  生成 81.1  峰值 34.3GB
+  批次 1×/2×/4× = 90.3 / 95.9 / 103.2   (1.06× / 1.14×)
+
+B 只卸 n-gram
+  PP 1,024   TTFT 1648.6ms  TPOT 11.6ms  提示 621.1  生成 86.7  峰值 22.0GB
+  PP 4,096   TTFT 5366.7ms  TPOT 12.8ms  提示 763.2  生成 78.7  峰值 22.4GB
+  批次 1×/2×/4× = 86.7 / 104.6 / 133.3  (1.21× / 1.54×)
+
+C 再卸专家（常驻 50%）
+  PP 1,024   TTFT 3803.3ms  TPOT 37.2ms  提示 269.2  生成 27.1  峰值 13.2GB
+  PP 4,096   TTFT 7009.5ms  TPOT 36.7ms  提示 584.4  生成 27.4  峰值 13.9GB
+  批次 1×/2×/4× = 27.1 / 41.4 / 54.0    (1.53× / 1.99×)</code></pre>
+    </details>
+
+    <details>
+      <summary>MTP 运行统计（日志片段）</summary>
+      <pre><code>MTP[7] tokens=106 cycles=55 tok/cycle=1.93
+       accept=49/65 (75.4%)
+       depth[d1=46/55, d2=3/8, d3=0/2]</code></pre>
+    </details>
+
+    <details>
+      <summary>补充实测：单路长输出与长上下文（另一轮）</summary>
+      <pre><code>1.9K 输入 / 400 token 输出   解码 88–90 tok/s   TTFT 2.35s
+10K  输入 / 400 token 输出   解码 78 tok/s      TTFT 15.5s
+4 路并发（默认设置）          合计 107–110 tok/s</code></pre>
+    </details>
+
+    <p class="cap">以上全部为本机实测，非公开跑分。机器负载、后台进程、SSD 温度都会影响绝对值，比例关系更稳定。</p>
+  </section>
+
+  <footer>
+    <p>数据采集：2026-12-13 · oMLX 内置吞吐量基准 + 本机 <code>vm_stat</code> 采样</p>
+    <p>模型：mlx-community/Qwen4-35B-A3B-oQ4e-mtp · 硬件：MacBook Pro M2 Max 64GB</p>
+  </footer>
+</main>
+
+</body>
+</html>
