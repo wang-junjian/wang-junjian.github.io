@@ -1,0 +1,916 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="description" content="一份可独立分发的高保真原型转源码技能手册：只凭压缩 bundle，按采集基线、只读反编译、逐组件还原、像素循环、生产构建回归五步，把原型还原成像素级一致的 Vue 3 或 React 工程；含 7 态样板验收、脚本速查、跨框架映射与 26 条实战坑。">
+<meta name="keywords" content="high-fidelity-prototype, reverse-engineering, vue3, react, pixel-diff, skill-package">
+<meta name="author" content="军舰">
+<meta name="date" content="2026-12-16">
+<title>高保真原型转源码 · 技能手册与实践</title>
+<style>
+  :root {
+    --bg: #f5f6fb;
+    --panel: #ffffff;
+    --ink: #1f2437;
+    --ink-2: #3c4257;
+    --muted: #6b7488;
+    --line: #e6e9f2;
+    --brand: #6249dd;
+    --brand-soft: #efecfd;
+    --blue: #5b76f6;
+    --teal: #31c7c8;
+    --green: #2fc8a5;
+    --amber: #ffb34d;
+    --red: #f25f6b;
+    --code-bg: #f7f8fc;
+    --radius: 14px;
+    --shadow: 0 1px 2px rgba(31, 36, 55, 0.04), 0 8px 24px rgba(31, 36, 55, 0.06);
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Segoe UI", sans-serif;
+    font-size: 15px;
+    line-height: 1.7;
+    -webkit-font-smoothing: antialiased;
+  }
+  code, pre, .mono { font-family: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+
+  /* ===== 顶部导航 ===== */
+  .topbar {
+    position: sticky; top: 0; z-index: 50;
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--line);
+  }
+  .topbar__inner {
+    max-width: 1180px; margin: 0 auto; padding: 0 24px;
+    display: flex; align-items: center; gap: 20px; height: 58px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); flex-shrink: 0; }
+  .brand__mark {
+    width: 28px; height: 28px; border-radius: 8px;
+    background: linear-gradient(135deg, #6249dd, #5b76f6 60%, #31c7c8);
+    display: inline-flex; align-items: center; justify-content: center;
+    color: #fff; font-weight: 700; font-size: 14px;
+  }
+  .brand__name { font-weight: 700; font-size: 15px; letter-spacing: 0.2px; }
+  .topnav { display: flex; gap: 4px; overflow-x: auto; flex: 1; scrollbar-width: none; }
+  .topnav::-webkit-scrollbar { display: none; }
+  .topnav a {
+    text-decoration: none; color: var(--muted); font-size: 13.5px; padding: 6px 11px; border-radius: 8px;
+    white-space: nowrap; transition: background 0.15s, color 0.15s;
+  }
+  .topnav a:hover { color: var(--brand); background: var(--brand-soft); }
+  .topnav a.is-active { color: var(--brand); background: var(--brand-soft); font-weight: 600; }
+  .topbar__tag { font-size: 12px; color: var(--muted); border: 1px solid var(--line); padding: 3px 9px; border-radius: 999px; white-space: nowrap; }
+
+  /* ===== 布局 ===== */
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px; }
+  section { padding: 56px 0 8px; scroll-margin-top: 64px; }
+  .sec-kicker { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--brand); letter-spacing: 0.6px; text-transform: uppercase; }
+  .sec-kicker i { width: 16px; height: 2px; background: var(--brand); border-radius: 2px; display: inline-block; }
+  h2.sec-title { font-size: 26px; line-height: 1.3; margin: 8px 0 8px; letter-spacing: -0.2px; }
+  .sec-desc { color: var(--muted); max-width: 780px; margin: 0 0 24px; }
+
+  /* ===== Hero ===== */
+  .hero { padding: 44px 0 18px; }
+  .hero__card {
+    position: relative; overflow: hidden;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 20px;
+    padding: 40px 40px 34px; box-shadow: var(--shadow);
+  }
+  .hero__card::before {
+    content: ""; position: absolute; right: -120px; top: -140px; width: 420px; height: 420px;
+    background: radial-gradient(closest-side, rgba(98, 73, 221, 0.14), rgba(98, 73, 221, 0));
+    pointer-events: none;
+  }
+  .hero__pill { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--brand); background: var(--brand-soft); padding: 5px 12px; border-radius: 999px; }
+  .hero h1 { font-size: 36px; line-height: 1.25; margin: 16px 0 10px; letter-spacing: -0.5px; }
+  .hero h1 em { font-style: normal; color: var(--brand); }
+  .hero__lead { color: var(--ink-2); font-size: 16px; max-width: 740px; margin: 0 0 24px; }
+  .hero__stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; position: relative; }
+  .stat {
+    background: #fafbff; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .stat__num { font-size: 24px; font-weight: 700; color: var(--ink); letter-spacing: -0.3px; }
+  .stat__num small { font-size: 13px; font-weight: 600; color: var(--muted); margin-left: 2px; }
+  .stat__label { font-size: 12.5px; color: var(--muted); }
+
+  /* ===== 卡片 / 网格 ===== */
+  .grid { display: grid; gap: 16px; }
+  .grid--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .grid--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 22px;
+  }
+  .card__ico {
+    width: 36px; height: 36px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center;
+    background: var(--brand-soft); color: var(--brand); margin-bottom: 12px;
+  }
+  .card__ico.is-teal { background: #e4f8f8; color: #149c9d; }
+  .card__ico.is-green { background: #e4f8f2; color: #17997c; }
+  .card__ico.is-amber { background: #fff3e0; color: #c77a12; }
+  .card__ico.is-red { background: #fdecee; color: #d04855; }
+  .card h3 { margin: 0 0 6px; font-size: 16px; }
+  .card p { margin: 0; color: var(--muted); font-size: 13.5px; }
+  .card ul { margin: 8px 0 0; padding-left: 18px; color: var(--ink-2); font-size: 13.5px; }
+  .card li + li { margin-top: 4px; }
+
+  /* ===== 技能包结构 ===== */
+  .two-col { display: grid; grid-template-columns: 420px minmax(0, 1fr); gap: 16px; align-items: start; }
+  .tree {
+    background: #1e2235; color: #d6dcf5; border-radius: var(--radius); padding: 18px 20px;
+    font-size: 12.5px; line-height: 1.85; overflow-x: auto; border: 1px solid #2a3050;
+    white-space: pre; tab-size: 2;
+    font-family: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  .tree .dir { color: #9db1ff; font-weight: 600; }
+  .tree .file { color: #e7ebff; }
+  .tree .cmt { color: #7f89ad; }
+  .tree .hl { color: #7ee3d2; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 22px; }
+  .panel h3 { margin: 0 0 10px; font-size: 16px; }
+  .asset-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .asset {
+    display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line);
+    border-radius: 10px; background: #fafbff;
+  }
+  .asset__dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 7px; flex-shrink: 0; background: var(--brand); }
+  .asset__name { font-weight: 600; font-size: 13px; }
+  .asset__desc { font-size: 12.5px; color: var(--muted); }
+  .asset .col { display: flex; flex-direction: column; gap: 2px; }
+
+  /* ===== 流程图 ===== */
+  .flow-svg { width: 100%; height: auto; display: block; }
+  .steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-top: 18px; }
+  .step {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .step__no {
+    width: 26px; height: 26px; border-radius: 8px; background: var(--brand); color: #fff; font-weight: 700; font-size: 13px;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .step h4 { margin: 2px 0 0; font-size: 14.5px; }
+  .step p { margin: 0; font-size: 12.5px; color: var(--muted); }
+  .step .chip { font-size: 11.5px; color: var(--brand); background: var(--brand-soft); padding: 2px 8px; border-radius: 999px; align-self: flex-start; }
+
+  /* ===== 代码块 ===== */
+  .code-wrap { position: relative; border-radius: 12px; overflow: hidden; border: 1px solid #2a3050; background: #1e2235; }
+  .code-wrap__bar { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; background: #181b2c; border-bottom: 1px solid #2a3050; }
+  .code-wrap__name { font-size: 12px; color: #9db1ff; font-weight: 600; }
+  .copy-btn {
+    font-size: 12px; color: #d6dcf5; background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.14);
+    padding: 3px 10px; border-radius: 6px; cursor: pointer; transition: background 0.15s;
+  }
+  .copy-btn:hover { background: rgba(255, 255, 255, 0.16); }
+  pre.code {
+    margin: 0; padding: 16px 18px; overflow-x: auto; color: #e3e8ff; font-size: 12.5px; line-height: 1.75;
+  }
+  pre.code .c { color: #7f89ad; }
+  pre.code .k { color: #9db1ff; }
+  pre.code .s { color: #7ee3d2; }
+
+  /* ===== 标签页 ===== */
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .tab-btn {
+    font-size: 13px; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel);
+    color: var(--ink-2); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: all 0.15s;
+  }
+  .tab-btn:hover { border-color: #c9c2f5; color: var(--brand); }
+  .tab-btn.is-active { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; }
+  .tab-panel { display: none; }
+  .tab-panel.is-active { display: block; }
+  .tab-hint { font-size: 13px; color: var(--muted); margin: 0 0 12px; }
+
+  /* ===== 表格 ===== */
+  .table-wrap { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  thead th {
+    text-align: left; font-size: 12.5px; color: var(--muted); font-weight: 600; padding: 12px 16px;
+    background: #fafbff; border-bottom: 1px solid var(--line); white-space: nowrap;
+  }
+  tbody td { padding: 11px 16px; border-bottom: 1px solid #eef0f7; vertical-align: top; }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover td { background: #fbfbfe; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+  .pill--green { background: #e4f8f2; color: #17997c; }
+  .pill--purple { background: var(--brand-soft); color: var(--brand); }
+  .pill--amber { background: #fff3e0; color: #c77a12; }
+  .pill--red { background: #fdecee; color: #d04855; }
+  .pill--gray { background: #eef0f6; color: #5c657c; }
+  .bar { height: 6px; border-radius: 999px; background: #eef0f7; overflow: hidden; min-width: 80px; }
+  .bar > i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #6249dd, #5b76f6); }
+
+  /* ===== 坑清单 ===== */
+  .pitfalls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .pit {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px;
+    display: flex; gap: 12px; align-items: flex-start;
+  }
+  .pit__no {
+    flex-shrink: 0; width: 28px; height: 28px; border-radius: 8px; background: #fdecee; color: #d04855;
+    font-weight: 700; font-size: 12.5px; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px;
+  }
+  .pit h4 { margin: 0 0 4px; font-size: 14px; }
+  .pit p { margin: 0; font-size: 13px; color: var(--muted); }
+  .pit code { font-size: 12px; background: var(--code-bg); border: 1px solid var(--line); padding: 1px 5px; border-radius: 5px; color: var(--ink-2); }
+
+  /* ===== 顺序列表 ===== */
+  .timeline { display: flex; flex-direction: column; gap: 12px; }
+  .tl-item { display: flex; gap: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .tl-item__num {
+    flex-shrink: 0; width: 30px; height: 30px; border-radius: 10px; background: var(--brand-soft); color: var(--brand);
+    font-weight: 700; font-size: 13px; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .tl-item h4 { margin: 2px 0 4px; font-size: 15px; }
+  .tl-item p { margin: 0; font-size: 13.5px; color: var(--muted); }
+  .tl-item .inline-code { font-size: 12px; }
+
+  .callout {
+    display: flex; gap: 12px; padding: 14px 16px; border-radius: 12px;
+    background: #f3f1fe; border: 1px solid #ddd7fb; color: var(--ink-2); font-size: 13.5px;
+  }
+  .callout--warn { background: #fff7ec; border-color: #ffe3bd; }
+  .callout strong { color: var(--ink); }
+  .callout svg { flex-shrink: 0; margin-top: 3px; }
+
+  footer { padding: 40px 0 56px; color: var(--muted); font-size: 13px; text-align: center; }
+  footer .wrap { border-top: 1px solid var(--line); padding-top: 24px; }
+
+  /* ===== 响应式 ===== */
+  @media (max-width: 1020px) {
+    .two-col { grid-template-columns: 1fr; }
+    .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .hero__stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 720px) {
+    .hero__card { padding: 26px 22px; }
+    .hero h1 { font-size: 27px; }
+    .grid--3, .grid--2, .grid--4, .pitfalls, .asset-list { grid-template-columns: 1fr; }
+    .steps { grid-template-columns: 1fr; }
+    .topbar__tag { display: none; }
+    .topbar__inner { padding: 0 14px; gap: 10px; }
+    .wrap { padding: 0 16px; }
+    section { padding: 42px 0 6px; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ===== 顶部导航（sticky） ===== -->
+<header class="topbar">
+  <div class="topbar__inner">
+    <a class="brand" href="#intro">
+      <span class="brand__mark">H</span>
+      <span class="brand__name">高保真原型转源码</span>
+    </a>
+    <nav class="topnav" aria-label="章节导航">
+      <a href="#overview" data-target="overview">能力概览</a>
+      <a href="#package" data-target="package">技能包结构</a>
+      <a href="#workflow" data-target="workflow">五步工作流</a>
+      <a href="#practice" data-target="practice">样板实战</a>
+      <a href="#scripts" data-target="scripts">脚本速查</a>
+      <a href="#frameworks" data-target="frameworks">框架预设</a>
+      <a href="#pitfalls" data-target="pitfalls">实战坑清单</a>
+      <a href="#acceptance" data-target="acceptance">验收与分发</a>
+    </nav>
+    <span class="topbar__tag">v1.0 · 可独立分发</span>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <!-- ===== Hero ===== -->
+  <section class="hero" id="intro">
+    <div class="hero__card">
+      <span class="hero__pill">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h8l-1 8 10-12h-8l1-8z"/></svg>
+        hifi-prototype-to-source · 技能手册与实践
+      </span>
+      <h1>把只有打包产物的高保真原型<br/>还原成<em>像素级一致</em>的源码工程</h1>
+      <p class="hero__lead">
+        输入只有 <code>dist/</code>（压缩 JS bundle + CSS + images，无源码、无 sourcemap）。通过「冻结时间的基线采集 → 只读反编译 → 逐组件还原 → 像素循环 → 生产构建回归」，把原型还原成可维护的 Vue 3 / React 源码工程，并用数据证明「完全一致」。
+      </p>
+      <div class="hero__stats">
+        <div class="stat"><span class="stat__num">7 / 7</span><span class="stat__label">样板状态全部通过验收</span></div>
+        <div class="stat"><span class="stat__num">1~8 <small>px</small></span><span class="stat__label">单状态残余差异（共 2,073,600 像素）</span></div>
+        <div class="stat"><span class="stat__num">0</span><span class="stat__label">宽松差异 softDiff，文案逐字一致</span></div>
+        <div class="stat"><span class="stat__num">535</span><span class="stat__label">从 bundle 提取的内联 SVG 图标</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 能力概览 ===== -->
+  <section id="overview">
+    <span class="sec-kicker"><i></i> Overview</span>
+    <h2 class="sec-title">这个技能解决什么问题</h2>
+    <p class="sec-desc">当高保真原型只交付了构建产物（或者源码丢失）时，人工「照着截图重写」既慢又无法验证一致性。本技能把整个过程变成一条可重复、可度量、可交付的流水线。</p>
+
+    <div class="grid grid--3">
+      <div class="card">
+        <span class="card__ico">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6 4 4 6-8"/><path d="M14 7h6v6"/></svg>
+        </span>
+        <h3>像素级可证一致性</h3>
+        <p>每个界面状态都有一套「基线 vs 实现」的截图、文本、DOM 快照三重比对，差异精确到像素坐标与颜色，不是「看着差不多」。</p>
+      </div>
+      <div class="card">
+        <span class="card__ico is-teal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M5 8l7-5 7 5"/><path d="M5 16l7 5 7-5"/></svg>
+        </span>
+        <h3>只读反编译，不改原型</h3>
+        <p>prettier 格式化 bundle 得到可读行号，按「模板常量 → vnode → setup → 插槽 → 样式」逐项还原，不猜测、不重写业务逻辑。</p>
+      </div>
+      <div class="card">
+        <span class="card__ico is-green">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        </span>
+        <h3>框架可指定</h3>
+        <p>默认 Vue 3 + TS + Element Plus（内置可直接运行的脚手架）；也能按预设切换到 React + TS + Ant Design 等当前流行组合，并给出映射规则与验收口径。</p>
+      </div>
+      <div class="card">
+        <span class="card__ico is-amber">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        </span>
+        <h3>自包含技能包</h3>
+        <p>文档 + 脚本 + 依赖声明 + 脚手架 + 通用组件全部在一个目录里，无绝对路径依赖；拷走 <code>npm install</code> 一次即可运行。</p>
+      </div>
+      <div class="card">
+        <span class="card__ico is-red">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16h.01"/></svg>
+        </span>
+        <h3>把踩过的坑沉淀下来</h3>
+        <p>26 条实战坑清单（scopeId、SVG 转义、Vite 内联 data URI、嵌套路由资源、列宽状态机、ECharts 首帧等），新人可直接对照避坑。</p>
+      </div>
+      <div class="card">
+        <span class="card__ico">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v16H4z"/><path d="M4 9h16"/><path d="M9 9v11"/></svg>
+        </span>
+        <h3>可复用的方法资产</h3>
+        <p>不只是文档：<code>extract-icons</code>、<code>capture</code>、<code>compare</code>、<code>probe-point</code>、<code>init-project</code> 与 8 个通用组件（表格 / 分页 / 筛选栏 / KPI / 图表 / 图标 / 状态药丸 / 附件）。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 技能包结构 ===== -->
+  <section id="package">
+    <span class="sec-kicker"><i></i> Package</span>
+    <h2 class="sec-title">技能包里装了什么</h2>
+    <p class="sec-desc">整个 <code>hifi-prototype-to-source/</code> 目录即一个可独立分发的技能包（打包体积约 56KB，不含 <code>node_modules</code>）。</p>
+
+    <div class="two-col">
+      <div class="tree" aria-label="技能包目录树">
+<span class="dir">hifi-prototype-to-source/</span>
+├── <span class="file">SKILL.md</span>              <span class="cmt">主流程：框架参数 + 五步工作流</span>
+├── <span class="file">package.json</span>          <span class="cmt">playwright-core / pngjs / pixelmatch</span>
+├── <span class="dir">scripts/</span>
+│   ├── <span class="hl">init-project.sh</span>      <span class="cmt">一键初始化目标工程</span>
+│   ├── <span class="hl">static-server.mjs</span>    <span class="cmt">原型静态服务 + 资源回退</span>
+│   ├── <span class="hl">capture.mjs</span>          <span class="cmt">状态采集（截图/文本/DOM）</span>
+│   ├── <span class="hl">compare.mjs</span>          <span class="cmt">像素 + 文案比对报告</span>
+│   ├── region-diff.mjs     <span class="cmt">局部区域放大比对</span>
+│   ├── <span class="hl">probe-point.mjs</span>      <span class="cmt">差异坐标反查元素样式</span>
+│   └── <span class="hl">extract-icons.cjs</span>    <span class="cmt">bundle → icons.ts</span>
+├── <span class="dir">presets/</span>
+│   └── <span class="dir">vue3-ts-element-plus/</span>
+│       ├── <span class="file">package.json / vite.config.ts / tsconfig.json</span>
+│       ├── <span class="file">src/main.ts / router / views</span>
+│       └── <span class="file">src/components/</span> × 8  <span class="cmt">通用组件</span>
+├── <span class="dir">references/</span>
+│   ├── framework-presets.md <span class="cmt">框架选择与映射</span>
+│   ├── reverse-engineering.md
+│   ├── fidelity-harness.md
+│   └── pitfalls.md          <span class="cmt">26 条坑</span>
+└── <span class="dir">assets/</span>
+    └── states.example.json  <span class="cmt">验收状态示例</span>
+      </div>
+
+      <div class="panel">
+        <h3>预设内置的 8 个通用组件（可复用资产）</h3>
+        <div class="asset-list">
+          <div class="asset"><span class="asset__dot"></span><div class="col"><span class="asset__name">StatusText.vue</span><span class="asset__desc">状态药丸：tone / dot / pill</span></div></div>
+          <div class="asset"><span class="asset__dot" style="background:#5b76f6"></span><div class="col"><span class="asset__name">AppIcon.vue</span><span class="asset__desc">内联 SVG 图标（v-html 字典）</span></div></div>
+          <div class="asset"><span class="asset__dot" style="background:#31c7c8"></span><div class="col"><span class="asset__name">AppPagination.vue</span><span class="asset__desc">el-pagination 封装，10 条/页</span></div></div>
+          <div class="asset"><span class="asset__dot" style="background:#2fc8a5"></span><div class="col"><span class="asset__name">FilterBar.vue</span><span class="asset__desc">可折叠筛选栏，4 类控件</span></div></div>
+          <div class="asset"><span class="asset__dot" style="background:#ffb34d"></span><div class="col"><span class="asset__name">OpsDataTable.vue</span><span class="asset__desc">列宽状态机 + 操作列自适应测宽</span></div></div>
+          <div class="asset"><span class="asset__dot" style="background:#f25f6b"></span><div class="col"><span class="asset__name">OpsKpiCards.vue</span><span class="asset__desc">KPI 卡片 + 迷你趋势条</span></div></div>
+          <div class="asset"><span class="asset__dot"></span><div class="col"><span class="asset__name">ProChart.vue</span><span class="asset__desc">ECharts 封装，首帧 notMerge</span></div></div>
+          <div class="asset"><span class="asset__dot" style="background:#5b76f6"></span><div class="col"><span class="asset__name">AttachmentList.vue</span><span class="asset__desc">附件列表 + 预览弹窗壳</span></div></div>
+        </div>
+        <div class="callout" style="margin-top:14px">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6249dd" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/></svg>
+          <div><strong>换原型必须核对 scopeId：</strong>组件里的 <code>data-v-xxxxxxxx</code> 来自参照原型，目标原型的 scoped 样式需重新从 bundle 反推；没有 scoped 样式时删掉第二个 <code>&lt;script&gt;</code>。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 五步工作流 ===== -->
+  <section id="workflow">
+    <span class="sec-kicker"><i></i> Workflow</span>
+    <h2 class="sec-title">五步工作流：从 dist 到通过验收的源码工程</h2>
+    <p class="sec-desc">核心原则：<strong>不改原型，只读反编译；先做样板场景验收通过，再批量推广。</strong>每一步都有明确的输入输出与脚本支撑。</p>
+
+    <div class="panel" style="padding: 22px 22px 16px;">
+      <svg class="flow-svg" viewBox="0 0 1100 168" role="img" aria-label="五步工作流示意图">
+        <defs>
+          <marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0 L10 5 L0 10 z" fill="#b7b0ea"/>
+          </marker>
+          <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#6249dd"/><stop offset="1" stop-color="#5b76f6"/>
+          </linearGradient>
+        </defs>
+        <!-- 连线 -->
+        <line x1="196" y1="64" x2="226" y2="64" stroke="#b7b0ea" stroke-width="2" marker-end="url(#ar)"/>
+        <line x1="406" y1="64" x2="436" y2="64" stroke="#b7b0ea" stroke-width="2" marker-end="url(#ar)"/>
+        <line x1="616" y1="64" x2="646" y2="64" stroke="#b7b0ea" stroke-width="2" marker-end="url(#ar)"/>
+        <line x1="826" y1="64" x2="856" y2="64" stroke="#b7b0ea" stroke-width="2" marker-end="url(#ar)"/>
+        <!-- 步骤卡片 -->
+        <g>
+          <rect x="16" y="16" width="180" height="96" rx="14" fill="#ffffff" stroke="#e6e9f2"/>
+          <rect x="28" y="28" width="26" height="26" rx="8" fill="url(#g1)"/>
+          <text x="41" y="46" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">1</text>
+          <text x="62" y="46" font-size="14" font-weight="700" fill="#1f2437">打基线</text>
+          <text x="28" y="72" font-size="11.5" fill="#6b7488">定义 states · 冻结时间</text>
+          <text x="28" y="90" font-size="11.5" fill="#6b7488">采集原型截图/文本/DOM</text>
+        </g>
+        <g>
+          <rect x="226" y="16" width="180" height="96" rx="14" fill="#ffffff" stroke="#e6e9f2"/>
+          <rect x="238" y="28" width="26" height="26" rx="8" fill="url(#g1)"/>
+          <text x="251" y="46" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">2</text>
+          <text x="272" y="46" font-size="14" font-weight="700" fill="#1f2437">只读反编译</text>
+          <text x="238" y="72" font-size="11.5" fill="#6b7488">prettier + 组件索引</text>
+          <text x="238" y="90" font-size="11.5" fill="#6b7488">图标 / CSS / mock / option</text>
+        </g>
+        <g>
+          <rect x="436" y="16" width="180" height="96" rx="14" fill="#ffffff" stroke="#e6e9f2"/>
+          <rect x="448" y="28" width="26" height="26" rx="8" fill="url(#g1)"/>
+          <text x="461" y="46" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">3</text>
+          <text x="482" y="46" font-size="14" font-weight="700" fill="#1f2437">搭工程 + 外壳</text>
+          <text x="448" y="72" font-size="11.5" fill="#6b7488">init-project 脚手架</text>
+          <text x="448" y="90" font-size="11.5" fill="#6b7488">页头/侧栏/标签条先过关</text>
+        </g>
+        <g>
+          <rect x="646" y="16" width="180" height="96" rx="14" fill="#ffffff" stroke="#e6e9f2"/>
+          <rect x="658" y="28" width="26" height="26" rx="8" fill="url(#g1)"/>
+          <text x="671" y="46" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">4</text>
+          <text x="692" y="46" font-size="14" font-weight="700" fill="#1f2437">像素循环</text>
+          <text x="658" y="72" font-size="11.5" fill="#6b7488">写组件 → capture → compare</text>
+          <text x="658" y="90" font-size="11.5" fill="#6b7488">→ probe-point → 修</text>
+        </g>
+        <g>
+          <rect x="856" y="16" width="228" height="96" rx="14" fill="#f3f1fe" stroke="#c9c2f5"/>
+          <rect x="868" y="28" width="26" height="26" rx="8" fill="url(#g1)"/>
+          <text x="881" y="46" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">5</text>
+          <text x="902" y="46" font-size="14" font-weight="700" fill="#1f2437">生产构建回归</text>
+          <text x="868" y="72" font-size="11.5" fill="#6b7488">build → preview 重采</text>
+          <text x="868" y="90" font-size="11.5" fill="#6b7488">typecheck · 冒烟 · 报告</text>
+        </g>
+        <!-- 反馈回路 -->
+        <path d="M 970 122 C 970 152, 520 156, 520 126" fill="none" stroke="#c9c2f5" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#ar)"/>
+        <text x="745" y="160" text-anchor="middle" font-size="11" fill="#9aa3b8">有差异回到第 4 步继续收敛，直到全部 state 通过</text>
+      </svg>
+    </div>
+
+    <div class="steps">
+      <div class="step">
+        <span class="step__no">1</span>
+        <h4>打基线</h4>
+        <p>写 <code>states.json</code>：默认态、每个切换类交互、弹窗/抽屉态、边界态。冻结时间与随机数、禁用动画，产出 <code>png / txt / dom.txt / html</code> 基线。</p>
+        <span class="chip">capture.mjs</span>
+      </div>
+      <div class="step">
+        <span class="step__no">2</span>
+        <h4>只读反编译</h4>
+        <p>格式化压缩 bundle；按 <code>__name</code> / 唯一文案找组件并记录行号区间；提取图标字典、全局 CSS、scoped id、mock 数据、色板与图表 option。</p>
+        <span class="chip">prettier · extract-icons.cjs</span>
+      </div>
+      <div class="step">
+        <span class="step__no">3</span>
+        <h4>搭工程 + 外壳</h4>
+        <p>用内置预设初始化工程；对齐路由 path、locale 覆盖（如分页「跳至」）、body 类名与全局 CSS；先把页头 / 侧栏 / 标签条 / 浮球 / 背景还原通过。</p>
+        <span class="chip">init-project.sh</span>
+      </div>
+      <div class="step">
+        <span class="step__no">4</span>
+        <h4>逐组件还原 + 像素循环</h4>
+        <p>一个状态一个状态地写 SFC/组件；每完成一个就采集+比对；差异像素坐标交给 <code>probe-point</code> 反查命中元素的精确几何/样式，修完复测。</p>
+        <span class="chip">capture · compare · probe-point</span>
+      </div>
+      <div class="step">
+        <span class="step__no">5</span>
+        <h4>生产构建回归</h4>
+        <p><code>vite build</code> + <code>vite preview</code> 重采全部状态再比对（只在 dev 比对不算验收）；<code>vue-tsc --noEmit</code> 0 错误；跑交互冒烟 0 报错；出报告。</p>
+        <span class="chip">build · preview · typecheck</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 样板实战 ===== -->
+  <section id="practice">
+    <span class="sec-kicker"><i></i> Practice</span>
+    <h2 class="sec-title">样板实战：任务管理中心（/module/task）</h2>
+    <p class="sec-desc">选择交互最密集的任务管理中心作为样板：它有 3 个模块页签、4 个关系页签、筛选 / 分页 / 行操作、7 个 ECharts 图表面板、新建任务弹窗、详情抽屉与 4 个操作弹窗。全部还原完成并通过 7 个状态的保真度验收。</p>
+
+    <div class="grid grid--4" style="margin-bottom:16px">
+      <div class="stat"><span class="stat__num">~2.07M</span><span class="stat__label">单状态比对像素（1920×1080）</span></div>
+      <div class="stat"><span class="stat__num">0.0001%–0.0004%</span><span class="stat__label">严格差异占比</span></div>
+      <div class="stat"><span class="stat__num">0 处</span><span class="stat__label">文案差异（逐字一致）</span></div>
+      <div class="stat"><span class="stat__num">0 个</span><span class="stat__label">typecheck / 冒烟报错</span></div>
+    </div>
+
+    <div class="table-wrap" style="margin-bottom:18px">
+      <table>
+        <thead>
+          <tr>
+            <th><span>验收状态</span></th>
+            <th><span>覆盖场景</span></th>
+            <th class="num"><span>严格差异像素</span></th>
+            <th><span>差异占比</span></th>
+            <th class="num"><span>宽松差异</span></th>
+            <th><span>文案</span></th>
+            <th><span>结论</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><span class="mono">mine-default</span></td><td><span>我的任务 · 发起的（默认态）</span></td><td class="num"><span>5</span></td><td><span class="bar"><i style="width:5%"></i></span><span class="mono" style="font-size:12px;color:#6b7488"> 0.0002%</span></td><td class="num"><span>0</span></td><td><span class="pill pill--green">一致</span></td><td><span class="pill pill--green">通过</span></td></tr>
+          <tr><td><span class="mono">mine-responsible</span></td><td><span>切到「我负责的 (34)」</span></td><td class="num"><span>7</span></td><td><span class="bar"><i style="width:7%"></i></span><span class="mono" style="font-size:12px;color:#6b7488"> 0.0003%</span></td><td class="num"><span>0</span></td><td><span class="pill pill--green">一致</span></td><td><span class="pill pill--green">通过</span></td></tr>
+          <tr><td><span class="mono">mine-participated</span></td><td><span>切到「我参与的 (34)」</span></td><td class="num"><span>7</span></td><td><span class="bar"><i style="width:7%"></i></span><span class="mono" style="font-size:12px;color:#6b7488"> 0.0003%</span></td><td class="num"><span>0</span></td><td><span class="pill pill--green">一致</span></td><td><span class="pill pill--green">通过</span></td></tr>
+          <tr><td><span class="mono">mine-managed</span></td><td><span>切到「我分管的 (24)」</span></td><td class="num"><span>8</span></td><td><span class="bar"><i style="width:8%"></i></span><span class="mono" style="font-size:12px;color:#6b7488"> 0.0004%</span></td><td class="num"><span>0</span></td><td><span class="pill pill--green">一致</span></td><td><span class="pill pill--green">通过</span></td></tr>
+          <tr><td><span class="mono">pool-default</span></td><td><span>任务池（5 个维度切换 + 统计卡）</span></td><td class="num"><span>1</span></td><td><span class="bar"><i style="width:1%"></i></span><span class="mono" style="font-size:12px;color:#6b7488"> 0%</span></td><td class="num"><span>0</span></td><td><span class="pill pill--green">一致</span></td><td><span class="pill pill--green">通过</span></td></tr>
+          <tr><td><span class="mono">overview-default</span></td><td><span>任务总览看板（5 KPI + 7 图表）</span></td><td class="num"><span>3</span></td><td><span class="bar"><i style="width:3%"></i></span><span class="mono" style="font-size:12px;color:#6b7488"> 0.0001%</span></td><td class="num"><span>0</span></td><td><span class="pill pill--green">一致</span></td><td><span class="pill pill--green">通过</span></td></tr>
+          <tr><td><span class="mono">create-dialog</span></td><td><span>点击「新建任务」弹窗</span></td><td class="num"><span>5</span></td><td><span class="bar"><i style="width:5%"></i></span><span class="mono" style="font-size:12px;color:#6b7488"> 0.0002%</span></td><td class="num"><span>0</span></td><td><span class="pill pill--green">一致</span></td><td><span class="pill pill--green">通过</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout callout--warn" style="margin-bottom:18px">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#c77a12" stroke-width="2" stroke-linecap="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+      <div><strong>残余差异说明：</strong>每状态 1~8 个像素为抗锯齿亚像素差（相邻 1~3 级 RGB），经 <code>probe-point</code> 确认命中元素几何、字号、颜色完全一致；无布局、结构、文案差异。报告里如实写明，不为凑 0 去改 DOM。</div>
+    </div>
+
+    <h3 style="font-size:17px;margin:22px 0 12px">反编译到源码的几组典型对照</h3>
+    <div class="table-wrap" style="margin-bottom:18px">
+      <table>
+        <thead>
+          <tr><th><span>在 bundle 里看到的</span></th><th><span>源码里的还原写法</span></th><th><span>为什么必须这样做</span></th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="mono">TC(D, [[`__scopeId`,`data-v-3f2d06f7`]])</span></td>
+            <td><code>&lt;script lang="ts"&gt;export default { __scopeId: 'data-v-3f2d06f7' };&lt;/script&gt;</code></td>
+            <td><span>缺少它，对应的 scoped CSS 静默失效</span></td>
+          </tr>
+          <tr>
+            <td><span class="mono">K(' 取消 ', -1)</span></td>
+            <td><code>&lt;el-button&gt; 取消 &lt;/el-button&gt;</code> 或 <code>{{ ' 取消 ' }}</code></td>
+            <td><span>模板字符串里的前后空格是真实文本节点</span></td>
+          </tr>
+          <tr>
+            <td><span class="mono">:prop="e.personal ? void 0 : 'ownerDept'"</span></td>
+            <td><code>:prop="e.personal ? undefined : 'ownerDept'"</code></td>
+            <td><span>动态校验 prop，决定表单项是否必填</span></td>
+          </tr>
+          <tr>
+            <td><span class="mono">watch(() =&gt; props.columns, ..., { deep: true })</span></td>
+            <td><code>watch(() =&gt; props.columns, () =&gt; { widthState = {}; relayout(); }, { deep: true })</code></td>
+            <td><span>不重置则切换关系页签后列宽不重排（曾差 5%）</span></td>
+          </tr>
+          <tr>
+            <td><span class="mono">Y(ProChart, { option: trendOption(), height: 232 })</span></td>
+            <td><code>&lt;ProChart :option="trendOpt" :height="232" /&gt;</code></td>
+            <td><span>option 逐字段照抄；首帧 <code>setOption(option, true)</code></span></td>
+          </tr>
+          <tr>
+            <td><span class="mono">new URL('./images/task/icon_rwglzx08.png', document.baseURI).href</span></td>
+            <td>同样的运行时 URL 拼接（不走 Vite 静态 <code>src</code>）</td>
+            <td><span>避免 Vite 把 public 小图内联为 data URI 产生 1px 渲染差</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="font-size:17px;margin:22px 0 12px">样板交付物</h3>
+    <div class="timeline">
+      <div class="tl-item"><span class="tl-item__num">A</span><div><h4>源码工程（运营管理系统前端）</h4><p>Vue 3.5 + TS + Element Plus 2.12 + Vite 8 + ECharts 6.1；<code>views/task/</code> 下 5 个页面/容器与 <code>components/</code> 下 5 个业务弹窗/抽屉；<code>mock/task.ts</code> + <code>mock/taskOverview.ts</code> 承载数据、列配置、色调映射与全部图表 option。</p></div></div>
+      <div class="tl-item"><span class="tl-item__num">B</span><div><h4>保真度验证工具与报告</h4><p><code>保真度验证/</code> 下有 <code>capture.mjs</code> / <code>compare.mjs</code> / <code>static-server.mjs</code>、7 个状态的 <code>states/task.json</code>、<code>baseline/task/</code> 基线、<code>reports/task/report.md</code> 与逐状态 diff 图。</p></div></div>
+      <div class="tl-item"><span class="tl-item__num">C</span><div><h4>可独立分发的技能包</h4><p><code>skills/hifi-prototype-to-source/</code> 目录 + ZIP（56KB），已脱离原工程在 <code>/tmp</code> 下用技能自带脚本完成「初始化 → 构建 → 类型检查 → 采集 → 比对 → 探测」独立验证。</p></div></div>
+    </div>
+  </section>
+
+  <!-- ===== 脚本速查 ===== -->
+  <section id="scripts">
+    <span class="sec-kicker"><i></i> Scripts</span>
+    <h2 class="sec-title">脚本速查：7 条命令跑完整条流水线</h2>
+    <p class="sec-desc">技能根目录执行一次 <code>npm install</code>（playwright-core / pngjs / pixelmatch）；所有脚本的 <code>--states / --out / --in</code> 都相对当前工作目录解析，无绝对路径依赖。</p>
+
+    <div class="tabs" role="tablist">
+      <button class="tab-btn is-active" data-tab="quick" role="tab"><span>0 · 快速开始</span></button>
+      <button class="tab-btn" data-tab="capture" role="tab"><span>1 · 采集与比对</span></button>
+      <button class="tab-btn" data-tab="icons" role="tab"><span>2 · 图标与初始化</span></button>
+      <button class="tab-btn" data-tab="probe" role="tab"><span>3 · 差异反查</span></button>
+      <button class="tab-btn" data-tab="prompt" role="tab"><span>4 · 给 Agent 的指令</span></button>
+    </div>
+
+    <div class="tab-panel is-active" id="tab-quick">
+      <p class="tab-hint">首次使用：安装技能脚本依赖 → 初始化工程 → 启动原型静态服务 → 提取图标与全局 CSS → 格式化 bundle → 启动 dev。</p>
+      <div class="code-wrap">
+        <div class="code-wrap__bar"><span class="code-wrap__name">bash · 快速开始</span><button class="copy-btn" type="button">复制</button></div>
+<pre class="code"><span class="c"># 0) 安装技能脚本依赖（一次）</span>
+SKILL="&lt;技能目录&gt;/hifi-prototype-to-source"
+cd "$SKILL" &amp;&amp; npm install &amp;&amp; cd -
+
+<span class="c"># 1) 用内置预设初始化目标工程（默认 vue3-ts-element-plus）</span>
+bash "$SKILL/scripts/init-project.sh" ../my-app
+cd ../my-app &amp;&amp; npm install
+
+<span class="c"># 2) 原型静态服务（history 回退 + 嵌套路由资源回退）</span>
+node "$SKILL/scripts/static-server.mjs" "&lt;原型 dist 目录&gt;" 4174 &amp;
+
+<span class="c"># 3) 反编译三件套：SVG 图标字典 / 全局 CSS / 可读 bundle</span>
+node "$SKILL/scripts/extract-icons.cjs" --in &lt;原型&gt;/assets/index-xxx.js --out src/assets/icons.ts
+cp &lt;原型&gt;/assets/index-xxx.css src/styles/prototype.css
+npx prettier --parser babel &lt;原型&gt;/assets/index-xxx.js &gt; bundle.pretty.js
+
+<span class="c"># 4) 启动源码工程（dev 5173；验收用 build + preview 4175）</span>
+npm run dev</pre>
+      </div>
+    </div>
+
+    <div class="tab-panel" id="tab-capture">
+      <p class="tab-hint">先采基线（原型 4174），再采实现（dev 5173 或 preview 4175），最后比对。原型需要登录态时传 <code>--session</code>（多个用 <code>;;</code> 分隔）；时间冻结值固定下来供两边一致。</p>
+      <div class="code-wrap">
+        <div class="code-wrap__bar"><span class="code-wrap__name">bash · 基线 / 采集 / 比对</span><button class="copy-btn" type="button">复制</button></div>
+<pre class="code"><span class="c"># 基线（只跑一次，原型未变就不用重跑）</span>
+node "$SKILL/scripts/capture.mjs" --base http://localhost:4174 \
+  --states states/task.json --out baseline/task \
+  --session "org-admin:session=1" --time 2026-12-16T10:00:00+08:00
+
+<span class="c"># 实现采集（可只采一个状态快速迭代）</span>
+node "$SKILL/scripts/capture.mjs" --base http://localhost:5173 \
+  --states states/task.json --out actual/task \
+  --only mine-default --session "org-admin:session=1"
+
+<span class="c"># 比对：产出 report.md / report.json / &lt;id&gt;.diff.png</span>
+node "$SKILL/scripts/compare.mjs" --base baseline/task \
+  --actual actual/task --out reports/task --only mine-default
+
+<span class="c"># 最终验收：必须基于 production build</span>
+npm run build &amp;&amp; npm run preview &amp;        <span class="c"># 4175</span>
+node "$SKILL/scripts/capture.mjs" --base http://localhost:4175 \
+  --states states/task.json --out actual/task --session "org-admin:session=1"
+node "$SKILL/scripts/compare.mjs" --base baseline/task --actual actual/task --out reports/task</pre>
+      </div>
+    </div>
+
+    <div class="tab-panel" id="tab-icons">
+      <p class="tab-hint"><code>extract-icons.cjs</code> 必须喂<strong>原始压缩 bundle</strong>（不能用 pretty 版），否则 <code>\r</code> 等转义会被破坏；默认按 <code>"…/icons/相对路径.svg":标识符</code> 映射，目录不同用 <code>--map-regex</code>。预设初始化后还会得到 <code>public/images</code> 目录与 8 个通用组件。</p>
+      <div class="code-wrap">
+        <div class="code-wrap__bar"><span class="code-wrap__name">bash · 提取图标 / 初始化工程</span><button class="copy-btn" type="button">复制</button></div>
+<pre class="code"><span class="c"># 从原始 bundle 提取全部内联 SVG 图标 → TS 字典（样板：377 个定义 → 535 个键，0 缺失）</span>
+node "$SKILL/scripts/extract-icons.cjs" \
+  --in "&lt;原型&gt;/assets/index-xxx.js" \
+  --out "../my-app/src/assets/icons.ts"
+
+<span class="c"># 映射表路径不同时自定义正则（捕获组 1=相对路径 key，组 2=标识符）</span>
+node "$SKILL/scripts/extract-icons.cjs" --in bundle.js --out icons.ts \
+  --map-regex 'icons/([^"]+)\.svg":([A-Za-z_$][\w$]*)'
+
+<span class="c"># 用预设初始化新工程（支持 --framework）</span>
+bash "$SKILL/scripts/init-project.sh" ../my-app --framework vue3-ts-element-plus</pre>
+      </div>
+    </div>
+
+    <div class="tab-panel" id="tab-probe">
+      <p class="tab-hint">比对出现差异像素时，先拿到坐标（compare 的 diff 图 / 自写几行 pngjs），再用 <code>probe-point.mjs</code> 同时在原型与实现两侧输出该点命中元素及 5 层祖先链的精确几何（0.01px）与样式，一眼看出是布局、字体还是抗锯齿。</p>
+      <div class="code-wrap">
+        <div class="code-wrap__bar"><span class="code-wrap__name">bash · 差异反查</span><button class="copy-btn" type="button">复制</button></div>
+<pre class="code"><span class="c"># 点位探测：--points 用分号分隔多个坐标</span>
+node "$SKILL/scripts/probe-point.mjs" \
+  --a http://localhost:4174 --b http://localhost:5175 \
+  --path /module/task --session "org-admin:session=1" \
+  --points "1648,27;1586,850"
+
+<span class="c"># 局部区域放大比对（x,y,w,h）</span>
+node "$SKILL/scripts/region-diff.mjs" baseline/task/mine-default.png \
+  actual/task/mine-default.png out/task 1540,820,420,60
+
+<span class="c"># 典型差异根因速查</span>
+<span class="c"># 整块偏移 1~2px     → 空白文本节点 / 图标尺寸 17 vs 18 / 行高</span>
+<span class="c"># 列宽差 5%~10%     → 列宽状态机未在 columns 深度变化时重置</span>
+<span class="c"># 某图标 1px 偏色    → Vite 把 public 小图内联成了 data URI</span>
+<span class="c"># 图表空白/错位      → onMounted 容器宽高为 0 / 首帧未 notMerge</span>
+<span class="c"># 文案差一字或空格   → 模板里的 ' 取消 ' 前后空格 / 全半角标点</span></pre>
+      </div>
+    </div>
+
+    <div class="tab-panel" id="tab-prompt">
+      <p class="tab-hint">把技能目录交给 Agent 时，一段话就能触发完整流程；框架不指定时默认 Vue 3 + TS + Element Plus，或按原型自身框架反推。</p>
+      <div class="code-wrap">
+        <div class="code-wrap__bar"><span class="code-wrap__name">text · Agent 指令示例</span><button class="copy-btn" type="button">复制</button></div>
+<pre class="code"><span class="c"># 示例 1：默认 Vue 3 + TS + Element Plus，先做样板场景</span>
+使用 hifi-prototype-to-source 技能，把「&lt;原型 dist 目录&gt;」还原为源码工程，
+框架：vue3-ts-element-plus。先挑 /module/task 做样板，要求：
+1) 先采基线（7 个状态：我的任务 4 态、任务池、总览看板、新建弹窗）；
+2) 逐组件还原并通过像素级比对（softDiff=0、文案一致）；
+3) production build 后重采复验，输出报告与 README。
+
+<span class="c"># 示例 2：指定 React 技术栈</span>
+用 hifi-prototype-to-source 技能还原原型，框架：react-ts-antd，
+按 references/framework-presets.md 的映射规则重写，跨框架按
+softDiff ≤ 0.3% + 文案一致 + 关键元素 boundingBox 误差 ≤ 2px 验收。
+
+<span class="c"># 示例 3：只做某一页的增量还原</span>
+用该技能只还原「审批中心」列表页与详情抽屉，复用已有外壳与通用组件。</pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 框架预设 ===== -->
+  <section id="frameworks">
+    <span class="sec-kicker"><i></i> Frameworks</span>
+    <h2 class="sec-title">目标框架可指定：同生态 1:1，跨生态有章可循</h2>
+    <p class="sec-desc">工作流与框架无关。未指定时先按 bundle 线索判断原型框架：原型是 Vue 3 + Element Plus 就用内置预设直接 1:1 像素还原；用户指定 React / 其它框架时按预设文档切换，验收口径相应调整。</p>
+
+    <div class="grid grid--2" style="margin-bottom:16px">
+      <div class="card">
+        <span class="card__ico"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg></span>
+        <h3>预设 A · <span class="mono">vue3-ts-element-plus</span> <span class="pill pill--green" style="margin-left:6px">已内置 · 已实测</span></h3>
+        <p>Vue 3.5 + TS + Vite 8 + Element Plus 2.12 + Pinia + Vue Router + ECharts 6。脚手架 + 8 个通用组件可直接运行，<code>vite build</code> / <code>vue-tsc --noEmit</code> 均通过；原型为 Vue3 + Element Plus 时实现 1:1 像素还原（首选）。</p>
+      </div>
+      <div class="card">
+        <span class="card__ico is-teal"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v4"/><path d="M12 18v4"/><path d="M2 12h4"/><path d="M18 12h4"/></svg></span>
+        <h3>预设 B · <span class="mono">react-ts-antd</span> <span class="pill pill--amber" style="margin-left:6px">映射指引</span></h3>
+        <p>React 19 + TS + Vite + Ant Design 5/6 + ECharts 6：用官方 Vite 模板建工程，挂同一套 <code>nestedRouteAssets</code> 中间件，按映射表重写组件，并复用原型的全局 CSS 与设计 token；跨框架验收用放宽阈值 + 关键元素抽查。</p>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th><span>原型（Element Plus）</span></th><th><span>目标（Ant Design）</span></th><th><span>备注</span></th></tr>
+        </thead>
+        <tbody>
+          <tr><td><span class="mono">el-table + el-table-column</span></td><td><span class="mono">Table + columns</span></td><td><span>列宽策略（min-width、操作列自适应测宽）重写为 AntD 的 width / scroll.x</span></td></tr>
+          <tr><td><span class="mono">el-pagination</span></td><td><span class="mono">Pagination</span></td><td><span>showSizeChanger / showQuickJumper / showTotal 对应 layout</span></td></tr>
+          <tr><td><span class="mono">el-dialog / el-drawer</span></td><td><span class="mono">Modal / Drawer</span></td><td><span>append-to-body → getContainer；footer 插槽 → footer</span></td></tr>
+          <tr><td><span class="mono">el-form + rules</span></td><td><span class="mono">Form + Form.Item rules</span></td><td><span>校验触发时机保持一致</span></td></tr>
+          <tr><td><span class="mono">el-select / el-date-picker</span></td><td><span class="mono">Select / DatePicker</span></td><td><span>value-format 用 dayjs format 对齐</span></td></tr>
+          <tr><td><span class="mono">el-upload drag</span></td><td><span class="mono">Upload.Dragger</span></td><td><span>autoUpload=false、showUploadList=false</span></td></tr>
+          <tr><td><span class="mono">ElMessage</span></td><td><span class="mono">message</span></td><td><span>duration 5000、top 20 对齐</span></td></tr>
+          <tr><td><span class="mono">Vue scoped data-v-xxx</span></td><td><span class="mono">CSS Modules / 唯一前缀</span></td><td><span>改写 scoped 选择器，必要时用 :where() 降权</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ===== 坑清单 ===== -->
+  <section id="pitfalls">
+    <span class="sec-kicker"><i></i> Pitfalls</span>
+    <h2 class="sec-title">实战坑清单（26 条 · 这里挑最关键的 10 条）</h2>
+    <p class="sec-desc">完整 26 条在技能包 <code>references/pitfalls.md</code>。这些都是样板还原过程中真实踩过、并且会直接造成像素差异或样式静默失效的坑。</p>
+
+    <div class="pitfalls">
+      <div class="pit"><span class="pit__no">01</span><div><h4>__scopeId 缺失 = 样式静默失效</h4><p>带 <code>data-v-xxxxxxxx</code> 的组件必须用第二个 <code>&lt;script&gt;</code> 声明 <code>export default { __scopeId: 'data-v-xxxxxxxx' }</code>；换原型要重新核对 scopeId。</p></div></div>
+      <div class="pit"><span class="pit__no">02</span><div><h4>SVG 图标必须从原始 bundle 提取</h4><p>pretty 版会把模板字面量里的 <code>\r</code> 展开成破坏性内容，渲染出字面文本节点；用 <code>extract-icons.cjs --in bundle.js</code>。</p></div></div>
+      <div class="pit"><span class="pit__no">03</span><div><h4>Vite 会把 public 小图内联成 data URI</h4><p>与文件 URL 在个别像素产生 1px 抗锯齿差；与原型一致改用运行时 <code>new URL('./images/...', document.baseURI).href</code>。</p></div></div>
+      <div class="pit"><span class="pit__no">04</span><div><h4>嵌套路由下相对资源 404</h4><p><code>/module/task</code> 下 <code>./images/x.png</code> 会请求 <code>/module/images/x.png</code>，Vite 返回 index.html；用 <code>nestedRouteAssets</code> 中间件回退（dev + preview 都要挂）。</p></div></div>
+      <div class="pit"><span class="pit__no">05</span><div><h4>切换页签后列宽不重排</h4><p><code>watch(columns, deep)</code> 时清空拖拽宽度状态并 relayout；否则关系页签切换后列宽差 5%~10%。</p></div></div>
+      <div class="pit"><span class="pit__no">06</span><div><h4>初始测宽 cells = 0</h4><p>onMounted 的 nextTick 时 tbody 可能未渲染；补 <code>ResizeObserver → doLayout + measure</code> 与 <code>watch(rows.length, flush:'post')</code>。</p></div></div>
+      <div class="pit"><span class="pit__no">07</span><div><h4>ECharts 首帧必须 notMerge</h4><p><code>chart.setOption(option, true)</code> 之后再用 <code>setOption(option)</code>；容器在 onMounted 时不能是 0 宽高；版本贴原型主版本（6.1.0 实测逐像素一致）。</p></div></div>
+      <div class="pit"><span class="pit__no">08</span><div><h4>Element Plus locale 覆盖</h4><p>原型用 <code>el-config-provider</code> 覆盖了 <code>pagination.goto = '跳至'</code>；在 <code>app.use(ElementPlus, { locale })</code> 里传合并后的 locale，否则分页显示「前往」。</p></div></div>
+      <div class="pit"><span class="pit__no">09</span><div><h4>采集确定性</h4><p>冻结 <code>Date</code> 与随机数、禁用动画与过渡、重置所有元素 scrollTop/Left、等 <code>document.fonts.ready</code>、移除 <code>#__sec_error_*</code>；登录态用 <code>--session</code> 注入 localStorage。</p></div></div>
+      <div class="pit"><span class="pit__no">10</span><div><h4>只在 dev 比对不算验收</h4><p>dev 的 CSS 注入顺序 / 预构建依赖在 build 后可能变化；最终必须 <code>vite build</code> + <code>vite preview</code> 重采全部状态，且 <code>report.json</code> 跑全量避免被 <code>--only</code> 覆盖。</p></div></div>
+    </div>
+  </section>
+
+  <!-- ===== 验收与分发 ===== -->
+  <section id="acceptance">
+    <span class="sec-kicker"><i></i> Acceptance</span>
+    <h2 class="sec-title">验收标准与独立分发方式</h2>
+    <p class="sec-desc">一套明确的门槛，防止「看着差不多」被当成「完全一致」。</p>
+
+    <div class="table-wrap" style="margin-bottom:20px">
+      <table>
+        <thead>
+          <tr><th><span>维度</span></th><th><span>同框架验收标准（默认）</span></th><th><span>跨框架验收标准</span></th></tr>
+        </thead>
+        <tbody>
+          <tr><td><span>文案</span></td><td><span>所有 state 文本快照与基线逐字一致（textMissing / textExtra 为空）</span></td><td><span>同左（100% 一致）</span></td></tr>
+          <tr><td><span>宽松差异</span></td><td><span><code>softDiff = 0</code>（忽略抗锯齿后无差异）</span></td><td><span><code>softDiff</code> 占比 ≤ 0.3%</span></td></tr>
+          <tr><td><span>严格差异</span></td><td><span><code>strictDiff</code> 占比 ≤ 0.001%，残余像素须定位为抗锯齿亚像素差并写入报告</span></td><td><span>不强制；关键元素 boundingBox 误差 ≤ 2px（probe-point 抽查）</span></td></tr>
+          <tr><td><span>构建</span></td><td><span><code>vite build</code> 成功、<code>vue-tsc --noEmit</code> 0 错误、preview 复测全部 state 通过</span></td><td><span>同左</span></td></tr>
+          <tr><td><span>交互</span></td><td><span>关键交互冒烟（抽屉/弹窗/页签/筛选/行操作）<code>pageerror</code> 与 <code>console.error</code> 为 0</span></td><td><span>同左</span></td></tr>
+          <tr><td><span>交付</span></td><td><span>源码工程 + README（目录/命令/复验/已知偏差）+ 保真度报告（report.md + diff 图）</span></td><td><span>同左</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="two-col">
+      <div class="panel">
+        <h3>独立分发三步走</h3>
+        <div class="timeline" style="margin-top:10px">
+          <div class="tl-item" style="padding:12px 14px"><span class="tl-item__num">1</span><div><h4 style="font-size:14px">拷走目录或 ZIP</h4><p>整个 <code>hifi-prototype-to-source/</code> 目录（或 56KB 同名 ZIP，不含 node_modules）拷到任意机器 / Agent 的 skills 目录；无任何绝对路径依赖。</p></div></div>
+          <div class="tl-item" style="padding:12px 14px"><span class="tl-item__num">2</span><div><h4 style="font-size:14px">安装脚本依赖</h4><p><code>cd hifi-prototype-to-source &amp;&amp; npm install</code> 拉取 playwright-core / pngjs / pixelmatch；采集需要本机 Chrome，或用 <code>--channel chromium</code>。</p></div></div>
+          <div class="tl-item" style="padding:12px 14px"><span class="tl-item__num">3</span><div><h4 style="font-size:14px">按 SKILL.md 执行</h4><p>初始化工程 → 采基线 → 反编译 → 像素循环 → 生产构建回归；指令里用「框架：xxx」指定目标框架。</p></div></div>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>独立运行验证记录（脱离原工程，在 /tmp 下完成）</h3>
+        <div class="table-wrap" style="margin-top:10px">
+          <table>
+            <thead><tr><th><span>验证项</span></th><th><span>结果</span></th></tr></thead>
+            <tbody>
+              <tr><td><span>技能自带 capture + compare 采集比对 2 个状态</span></td><td><span class="pill pill--green">通过 · 5/1 px，softDiff 0</span></td></tr>
+              <tr><td><span>init-project.sh 初始化新工程 → build + typecheck</span></td><td><span class="pill pill--green">通过</span></td></tr>
+              <tr><td><span>extract-icons.cjs 从原始 bundle 重提取</span></td><td><span class="pill pill--green">535 键 · 字节级一致</span></td></tr>
+              <tr><td><span>probe-point.mjs 双端点位探测</span></td><td><span class="pill pill--green">正常运行</span></td></tr>
+              <tr><td><span>Vue 预设脚手架（临时目录）构建 + 类型检查</span></td><td><span class="pill pill--green">通过</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>高保真原型转源码 · 技能手册与实践 · hifi-prototype-to-source v1.0 · 单页 HTML，自包含无外部依赖</span>
+  </div>
+</footer>
+
+<script>
+(function () {
+  // ===== 标签页切换 =====
+  var tabBtns = document.querySelectorAll('.tab-btn');
+  var tabPanels = document.querySelectorAll('.tab-panel');
+  tabBtns.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var id = btn.getAttribute('data-tab');
+      tabBtns.forEach(function (b) { b.classList.toggle('is-active', b === btn); });
+      tabPanels.forEach(function (p) { p.classList.toggle('is-active', p.id === 'tab-' + id); });
+    });
+  });
+
+  // ===== 复制按钮 =====
+  document.querySelectorAll('.copy-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var wrap = btn.closest('.code-wrap');
+      var code = wrap ? wrap.querySelector('pre.code') : null;
+      if (!code) return;
+      var text = code.textContent || '';
+      function done() {
+        var old = btn.textContent;
+        btn.textContent = '已复制 ✓';
+        setTimeout(function () { btn.textContent = old; }, 1500);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(function () { fallback(text, done); });
+      } else {
+        fallback(text, done);
+      }
+    });
+  });
+  function fallback(text, done) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); done(); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+
+  // ===== 导航高亮（IntersectionObserver） =====
+  var navLinks = Array.prototype.slice.call(document.querySelectorAll('.topnav a'));
+  var sections = navLinks.map(function (a) { return document.getElementById(a.getAttribute('data-target')); }).filter(Boolean);
+  if ('IntersectionObserver' in window && sections.length) {
+    var visible = {};
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) { visible[en.target.id] = en.isIntersecting; });
+      var activeId = null;
+      for (var i = 0; i < sections.length; i++) {
+        if (visible[sections[i].id]) { activeId = sections[i].id; break; }
+      }
+      navLinks.forEach(function (a) {
+        a.classList.toggle('is-active', a.getAttribute('data-target') === activeId || (activeId === null && a.getAttribute('data-target') === 'overview'));
+      });
+    }, { rootMargin: '-20% 0px -65% 0px', threshold: 0 });
+    sections.forEach(function (s) { io.observe(s); });
+  }
+})();
+</script>
+</body>
+</html>
