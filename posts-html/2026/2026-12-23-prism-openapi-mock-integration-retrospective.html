@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<!--
+  ════════════════════════════════════════════════════════════════════════════
+  ai-research-doc · 骨架模板（风格唯一来源）
+  ════════════════════════════════════════════════════════════════════════════
+  用法：不要手抄本文件。用 scripts/build_doc.py 从这里读骨架：
+      python3 scripts/build_doc.py out.html --title "..." --kicker "..." \
+              --lead "..." --date 2026-12-04 --sections ch01.html ch02.html
+  或（不想用脚本时）复制本文件，把 main 里那个「章节占位标记」逐段替换为章节内容。
+  ⚠ 骨架正文里那个占位标记必须恰好出现 1 次 —— 注释里也不要再写它，
+    否则字符串替换会命中多次、成品内容静默翻倍（build_doc.py 会断言拦截）。
+
+  三条铁律：
+    1. 只用本文件已定义的 class，不要自造类名。自造类名 = 风格漂移。
+    2. 只用 :root 里已定义的 CSS 变量取色，SVG 里 fill/stroke 显式写 hex
+       （hex 必须来自 references/html-contract.md 的配色表）。
+    3. 零外部依赖：不引 CDN 字体 / 图标库 / 图表库 / 图片外链。
+       字体走系统栈，图表手写 SVG，位图必须 base64 内嵌。
+  ════════════════════════════════════════════════════════════════════════════
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="交流拜访模块从 sessionStorage 切到 Prism 契约 Mock：转换脚本修 84 处响应方言、补成功码与时间示例，API 层收拢适配与字典映射，页面只改 1 行；复盘 8 个联调坑与 6 项自检，Prism 只保形状不保状态，下一步先修契约。">
+<meta name="keywords" content="prism, openapi, api-mock, springdoc, 接口联调, 踩坑复盘">
+<meta name="author" content="军舰">
+<meta name="date" content="2026-12-23">
+<title>从 Prism 到接口联调：OpenAPI Mock 落地复盘</title>
+<style>
+/* ═══════════════ 1. 设计令牌（唯一取色来源） ═══════════════ */
+:root{
+  /* 纸面与文字三级灰阶 —— 全部 ≥3.0 对比度（纸白底 #FBFAF7） */
+  --paper:#FBFAF7;      /* 页面底色 */
+  --card:#FFFFFF;       /* 卡片底色 */
+  --ink:#16181D;        /* ≈9.9  正文 / 标题 */
+  --ink2:#333941;       /* ≈4.2  导语 / 表头 / 图注强调 */
+  --ink3:#4A505A;       /* ≈3.0  图注 / meta / 来源 / 坐标轴标签 */
+  /* 线条 */
+  --line:#E3DFD6;       /* 常规描边 */
+  --line2:#EFEBE2;      /* 表格斑马纹 / 浅分隔 */
+  /* 语义色：原色只用于色块 / 底纹 / 描边 */
+  --amber:#B45309;  --green:#2E7D32;  --blue:#2F6FB0;
+  --teal:#0F766E;   --purple:#6D3FB5; --red:#B3261E;
+  /* 语义色的「文字版」：凡当文字用一律用 -t，确保小字 ≥3.0 */
+  --amber-t:#8F3F06; --green-t:#1B5820; --blue-t:#1F5288;
+  --teal-t:#0A5750;  --purple-t:#5A3099; --red-t:#8E1C16;
+  /* 语义浅底（airiness 靠浅底纹获得，不靠把字冲淡） */
+  --amberbg:#FBF1E4; --greenbg:#EAF4EA; --bluebg:#E9F1F9;
+  --tealbg:#E6F2F1;  --purplebg:#F0EAF9; --redbg:#FBEAE8;
+  /* 语义浅底的配套描边（= 浅底色压暗一档） */
+  --amberline:#EBD9BF; --greenline:#CFE3CF; --blueline:#CBDCEE;
+  --tealline:#C6DFDC;  --purpleline:#DCCEEF; --redline:#F0CFCB;
+  /* 尺度 */
+  --maxw:1060px; --radius:10px; --gap:24px;
+}
+
+/* ═══════════════ 2. 基础排版 ═══════════════ */
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font:16px/1.75 -apple-system,BlinkMacSystemFont,"Inter","Segoe UI",
+       "PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  /* 全局兜底：防止长 token 撑破页面（坑 #12） */
+  overflow-wrap:break-word;
+}
+.wrap{max-width:var(--maxw); margin:0 auto; padding:0 24px}
+h1,h2,h3,h4{line-height:1.35; margin:0 0 .5em; font-weight:650; letter-spacing:-.01em}
+h1{font-size:34px}
+h2{font-size:25px}
+h3{font-size:19px}
+h4{font-size:16px}
+p{margin:0 0 1em}
+a{color:var(--blue-t); text-decoration:none; border-bottom:1px solid var(--line)}
+a:hover{border-bottom-color:var(--blue-t)}
+strong{font-weight:650}
+ul,ol{margin:0 0 1em; padding-left:1.4em}
+li{margin:.3em 0}
+hr{border:0; border-top:1px solid var(--line); margin:32px 0}
+
+/* 行内代码 / 代码块：绝不加 white-space:nowrap（坑 #12） */
+code{
+  font:14px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--line2); padding:1px 5px; border-radius:4px;
+  overflow-wrap:anywhere;
+}
+pre{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:14px 16px; overflow-x:auto; margin:0 0 1em;
+}
+pre code{background:none; padding:0; font-size:13.5px; line-height:1.65}
+
+/* ═══════════════ 3. 页首（hero） ═══════════════ */
+header.hero{padding:64px 0 36px; border-bottom:1px solid var(--line)}
+.kicker{
+  font-size:12.5px; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--amber-t); font-weight:650; margin:0 0 14px;
+}
+header.hero h1{margin:0 0 16px; max-width:22em}
+.lead{font-size:18px; color:var(--ink2); margin:0 0 20px; max-width:44em}
+.meta{font-size:13px; color:var(--ink3); display:flex; flex-wrap:wrap; gap:6px 18px}
+.meta span::before{content:"·"; margin-right:18px; color:var(--line)}
+.meta span:first-child::before{content:none; margin:0}
+
+/* ═══════════════ 4. 粘性目录 ═══════════════ */
+nav{
+  position:sticky; top:0; z-index:20;
+  background:rgba(251,250,247,.92); backdrop-filter:saturate(1.4) blur(8px);
+  border-bottom:1px solid var(--line);
+}
+nav .wrap{display:flex; gap:4px; overflow-x:auto; padding-top:8px; padding-bottom:8px}
+nav a{
+  flex:0 0 auto; font-size:13.5px; color:var(--ink2);
+  padding:5px 10px; border-radius:6px; border:0; white-space:nowrap;
+}
+nav a:hover{background:var(--line2); color:var(--ink)}
+/* 锚点跳转留白：否则标题被粘性导航压住（坑 #15） */
+section{scroll-margin-top:24px}
+
+/* ═══════════════ 5. 章节 ═══════════════ */
+main{padding:8px 0 72px}
+section{padding:60px 0 0}
+section>h2{display:flex; align-items:baseline; gap:12px; margin-bottom:20px}
+section>h2 .num{
+  font-size:13px; font-weight:700; letter-spacing:.06em;
+  color:var(--amber-t); flex:0 0 auto;
+}
+.sub{font-size:14.5px; color:var(--ink3); margin:-10px 0 22px}
+
+/* ═══════════════ 6. 卡片与栅格（子项必须 min-width:0，坑 #10） ═══════════════ */
+.card{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:20px 22px; margin:0 0 var(--gap); min-width:0;
+}
+.card>h3,.card>h4{margin-top:0}
+.card>:last-child{margin-bottom:0}
+.grid2,.grid3{display:grid; gap:var(--gap); margin:0 0 var(--gap)}
+.grid2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.grid2>*,.grid3>*,.axis>div{min-width:0}
+@media(max-width:860px){ .grid2,.grid3{grid-template-columns:minmax(0,1fr)} }
+
+/* 语义底纹卡片：底色用 *bg，描边用 *line，标题文字用 *-t */
+.card.amber{background:var(--amberbg); border-color:var(--amberline)}
+.card.green{background:var(--greenbg); border-color:var(--greenline)}
+.card.blue{background:var(--bluebg);  border-color:var(--blueline)}
+.card.teal{background:var(--tealbg);  border-color:var(--tealline)}
+.card.purple{background:var(--purplebg); border-color:var(--purpleline)}
+.card.red{background:var(--redbg);   border-color:var(--redline)}
+.card.amber h3,.card.amber h4{color:var(--amber-t)}
+.card.green h3,.card.green h4{color:var(--green-t)}
+.card.blue h3,.card.blue h4{color:var(--blue-t)}
+.card.teal h3,.card.teal h4{color:var(--teal-t)}
+.card.purple h3,.card.purple h4{color:var(--purple-t)}
+.card.red h3,.card.red h4{color:var(--red-t)}
+
+/* 结论框（每章末尾的判断） */
+.verdict{
+  border-left:3px solid var(--amber); background:var(--amberbg);
+  border-radius:0 var(--radius) var(--radius) 0;
+  padding:16px 20px; margin:20px 0 0;
+}
+.verdict h4{color:var(--amber-t); margin:0 0 6px; font-size:15px}
+.verdict p:last-child{margin-bottom:0}
+
+/* 提示框（中性） */
+.callout{
+  border:1px dashed var(--line); border-radius:var(--radius);
+  padding:14px 18px; margin:0 0 var(--gap); color:var(--ink2); font-size:15px;
+}
+.callout>:last-child{margin-bottom:0}
+
+/* ═══════════════ 7. 数据元件 ═══════════════ */
+.stat{display:flex; flex-direction:column; gap:2px; min-width:0}
+.stat .v{font-size:30px; font-weight:700; line-height:1.15; color:var(--ink)}
+.stat .u{font-size:12.5px; color:var(--ink3)}
+.tag,.pill{
+  display:inline-block; font-size:11.5px; font-weight:600; line-height:1;
+  padding:4px 8px; border-radius:999px; margin:0 4px 4px 0;
+  background:var(--line2); color:var(--ink2);
+}
+.tag.amber{background:var(--amberbg); color:var(--amber-t)}
+.tag.green{background:var(--greenbg); color:var(--green-t)}
+.tag.blue{background:var(--bluebg);  color:var(--blue-t)}
+.tag.teal{background:var(--tealbg);  color:var(--teal-t)}
+.tag.purple{background:var(--purplebg); color:var(--purple-t)}
+.tag.red{background:var(--redbg);   color:var(--red-t)}
+
+/* 键值表（紧凑事实列表） */
+.kv{display:grid; grid-template-columns:auto 1fr; gap:6px 16px; margin:0 0 1em; font-size:15px}
+.kv dt{color:var(--ink3); white-space:nowrap}
+.kv dd{margin:0; min-width:0}
+
+/* 步骤条（上手路径 / 落地顺序） */
+.steps{list-style:none; padding:0; margin:0 0 var(--gap); counter-reset:st}
+.steps>li{
+  position:relative; padding:0 0 18px 38px; margin:0;
+  border-left:1px solid var(--line); counter-increment:st;
+}
+.steps>li:last-child{border-left-color:transparent; padding-bottom:0}
+.steps>li::before{
+  content:counter(st); position:absolute; left:-13px; top:0;
+  width:26px; height:26px; border-radius:50%;
+  background:var(--card); border:1px solid var(--line);
+  color:var(--amber-t); font-size:12.5px; font-weight:700;
+  display:flex; align-items:center; justify-content:center;
+}
+.steps>li>b{display:block; margin-bottom:2px}
+
+/* ═══════════════ 8. 表格 ═══════════════ */
+.tw{overflow-x:auto; margin:0 0 var(--gap)}   /* 表内横向滚动是设计内的 */
+table{width:100%; border-collapse:collapse; font-size:14.5px; background:var(--card)}
+caption{caption-side:top; text-align:left; font-size:13px; color:var(--ink3); padding-bottom:8px}
+th,td{padding:9px 12px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top}
+thead th{
+  font-size:12.5px; letter-spacing:.04em; color:var(--ink2);
+  border-bottom:1.5px solid var(--ink3); white-space:nowrap;
+}
+tbody tr:nth-child(even){background:var(--line2)}
+td.num,th.num{text-align:right; font-variant-numeric:tabular-nums}
+/* 窄屏：表格转块级横向滚动，绝不允许撑破页面（坑 #10 / [C]） */
+@media(max-width:760px){ table{display:block; overflow-x:auto} }
+
+/* ═══════════════ 9. 图表（手写 SVG） ═══════════════ */
+figure{margin:0 0 32px; min-width:0}
+.fig-box{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:16px; overflow-x:auto; min-width:0;
+}
+.fig-box svg{display:block; width:100%; height:auto; min-width:600px}
+figcaption{font-size:13px; color:var(--ink3); margin-top:10px; line-height:1.6}
+figcaption b{color:var(--ink2); font-weight:650}
+/* 位图（仅在无法用 SVG 表达时使用，必须 base64 内嵌） */
+figure img{display:block; max-width:100%; height:auto; border-radius:6px; margin:0 auto}
+
+/* ═══════════════ 10. 来源与页脚 ═══════════════ */
+.src{font-size:13px; color:var(--ink3); margin:6px 0 0}
+.src a{color:var(--ink3); border-bottom-color:var(--line)}
+ol.refs{font-size:13.5px; color:var(--ink2); padding-left:1.6em}
+ol.refs li{margin:.45em 0}
+ol.refs .t{color:var(--ink3)}
+footer{
+  border-top:1px solid var(--line); padding:28px 0 56px;
+  font-size:13px; color:var(--ink3);
+}
+footer .wrap{display:flex; flex-wrap:wrap; gap:8px 24px; justify-content:space-between}
+footer .copy{white-space:nowrap}   /* 版权行不折行，避免「© 2026」与主体被拆开 */
+
+/* ═══════════════ 11. 打印 ═══════════════ */
+@media print{
+  nav{display:none}
+  section{padding-top:28px; break-inside:avoid}
+  figure,.card,.verdict{break-inside:avoid}
+  body{background:#fff}
+}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="kicker">实践复盘</p>
+    <h1>从 Prism 到接口联调：OpenAPI Mock 落地复盘</h1>
+    <p class="lead">把 OpenAPI 交给 Prism 能跑起来，但真正打通联调的是一层契约适配和 API 层字段映射。本文复盘交流拜访模块切接口的 8 个坑与可复用清单。</p>
+    <div class="meta">
+      <span>2026-12-23</span>
+      <span>王军舰</span>
+      <span>交流拜访模块 · Prism Mock 实践</span>
+      <span>单文件 HTML · 零外部依赖</span>
+    </div>
+  </div>
+</header>
+
+<nav>
+  <div class="wrap">
+    <!-- 目录项由 build_doc.py 从各章节的 data-nav 自动生成；手写时按需增删 -->
+    <!--NAV_START-->
+    <a href="#s01">01 背景与目标</a>
+    <a href="#s02">02 做法</a>
+    <a href="#s03">03 踩坑清单</a>
+    <a href="#s04">04 效果数据</a>
+    <a href="#s05">05 可复用清单</a>
+    <a href="#s06">06 结论与下一步</a>
+    <a href="#s07">07 参考</a>
+    <!--NAV_END-->
+  </div>
+</nav>
+
+<main>
+<div class="wrap">
+
+<section id="s01" data-nav="背景与目标">
+  <h2><span class="num">01</span>背景与目标</h2>
+  <p class="sub">为什么要做接口 Mock，边界划在哪。</p>
+
+  <p>“交流拜访 / 商机”两个模块的第一期页面是靠 <code>sessionStorage</code> 本地假数据推进的：<code>api/visit.ts</code> 里内置种子数据和增删改查逻辑，刷新页面数据还在，看起来像“已经联调通了”。后端 <code>mktg-service</code> 已能用 Springdoc 导出 <code>openapi.json</code>，覆盖 98 个接口（56 个 POST、42 个 GET）和 72 个数据模型。本期目标：把拜访模块切到这份契约对应的 HTTP 接口上，并且只改 API 层、不动页面。</p>
+
+  <div class="grid3">
+    <div class="card blue"><div class="stat"><span class="v">98</span><span class="u" style="color:#333941">个接口（56 POST · 42 GET）</span></div></div>
+    <div class="card teal"><div class="stat"><span class="v">72</span><span class="u" style="color:#333941">个数据模型（Schema）</span></div></div>
+    <div class="card amber"><div class="stat"><span class="v">1</span><span class="u" style="color:#333941">个模块先切（交流拜访）</span></div></div>
+  </div>
+
+  <div class="grid2">
+    <div class="card blue">
+      <h3>本期做</h3>
+      <ul>
+        <li>把原始契约转成 Prism 可用的 <code>openapi.prism.json</code></li>
+        <li>Vite 代理 <code>/mktg-</code> → Prism :4010</li>
+        <li>拜访模块 API 层从 sessionStorage 切到 HTTP，并做字段映射</li>
+      </ul>
+    </div>
+    <div class="card purple">
+      <h3>本期不做</h3>
+      <ul>
+        <li>商机模块（下一期复用同一套模式）</li>
+        <li>附件上传接文件服务（<code>fileId</code> 先占位）</li>
+        <li>有状态 Mock（Prism 只管形状与示例）</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>目标不是做一个完美的 Mock，而是先让一条真实链路按契约跑通；范围划清，改动面才收得住。</p>
+  </div>
+</section>
+
+<section id="s02" data-nav="做法">
+  <h2><span class="num">02</span>做法</h2>
+  <p class="sub">四个动作、一张链路图、三个关键决策。</p>
+
+  <ol class="steps">
+    <li><b>派生规范</b>新增 <code>backend/tools/openapi_to_prism.py</code>（177 行），从只读的 <code>openapi.json</code> 生成 <code>openapi.prism.json</code>（约 260 KB，可重复执行）。源头契约一个字节不改。</li>
+    <li><b>起服务与代理</b><code>npm run mock:api</code> 拉起 Prism（:4010）；<code>vite.config.ts</code> 增加 <code>/mktg-</code> → <code>127.0.0.1:4010</code> 代理，页面同源调用即可。</li>
+    <li><b>包装配层</b>新增字典 <code>api/visitDict.ts</code>（179 行）；重写 <code>api/visit.ts</code> 为 HTTP 调用 + DTO ↔ 视图模型转换；<code>VisitPlan / VisitRecord</code> 等视图模型签名保持不变。</li>
+    <li><b>验证</b>type-check 通过、ESLint 0 error；经 5173 代理 curl 实测 page / get / create 均返回 200。</li>
+  </ol>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 250" role="img" aria-label="联调链路：页面视图 → api 适配层 → Vite 代理 → Prism Mock">
+        <defs>
+          <marker id="arrow1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#4A505A"/>
+          </marker>
+        </defs>
+        <rect x="83" y="70" width="170" height="72" rx="8" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.4"/>
+        <text x="168" y="99" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">页面视图</text>
+        <text x="168" y="119" text-anchor="middle" font-size="11" fill="#333941">views/visit/*.vue</text>
+        <text x="168" y="136" text-anchor="middle" font-size="11" fill="#333941">不感知 Mock</text>
+
+        <rect x="291" y="70" width="170" height="72" rx="8" fill="#E6F2F1" stroke="#0F766E" stroke-width="1.4"/>
+        <text x="376" y="99" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">api/visit.ts</text>
+        <text x="376" y="119" text-anchor="middle" font-size="11" fill="#333941">适配层：DTO ↔ 视图模型</text>
+        <text x="376" y="136" text-anchor="middle" font-size="11" fill="#333941">visitDict.ts 字典</text>
+
+        <rect x="499" y="70" width="170" height="72" rx="8" fill="#FBF1E4" stroke="#B45309" stroke-width="1.4"/>
+        <text x="584" y="99" text-anchor="middle" font-size="13" font-weight="600" fill="#8F3F06">Vite 代理</text>
+        <text x="584" y="119" text-anchor="middle" font-size="11" fill="#333941">/mktg-* → :4010</text>
+        <text x="584" y="136" text-anchor="middle" font-size="11" fill="#333941">5173 同源转发</text>
+
+        <rect x="707" y="70" width="170" height="72" rx="8" fill="#F0EAF9" stroke="#6D3FB5" stroke-width="1.4"/>
+        <text x="792" y="99" text-anchor="middle" font-size="13" font-weight="600" fill="#5A3099">Prism Mock :4010</text>
+        <text x="792" y="119" text-anchor="middle" font-size="11" fill="#333941">openapi.prism.json</text>
+        <text x="792" y="136" text-anchor="middle" font-size="11" fill="#333941">示例响应 · 无状态</text>
+
+        <line x1="253" y1="106" x2="287" y2="106" stroke="#4A505A" stroke-width="1.6" marker-end="url(#arrow1)"/>
+        <line x1="461" y1="106" x2="495" y2="106" stroke="#4A505A" stroke-width="1.6" marker-end="url(#arrow1)"/>
+        <line x1="669" y1="106" x2="703" y2="106" stroke="#4A505A" stroke-width="1.6" marker-end="url(#arrow1)"/>
+
+        <rect x="291" y="180" width="586" height="40" rx="6" fill="#FBF1E4" stroke="#B45309" stroke-width="1" stroke-dasharray="4 5"/>
+        <text x="307" y="205" font-size="12" fill="#8F3F06">切换点：只改代理目标（4010 → 真实后端），页面与适配层都不动</text>
+      </svg>
+    </div>
+    <figcaption><b>图 1 · 本期联调链路。</b>页面到 Prism 之间只多了一层适配和一条代理；切真实后端时只换代理指向。</figcaption>
+  </figure>
+
+  <div class="grid3">
+    <div class="card teal">
+      <h3>只读契约不动</h3>
+      <p>原始 <code>openapi.json</code> 是 <code>-r--r--r--</code>，所有方言修正只发生在派生文件里；源头修好后转换脚本可整体退役。</p>
+    </div>
+    <div class="card amber">
+      <h3>视图模型不变</h3>
+      <p>页面读的仍是中文标签的 <code>VisitPlan</code>，数字编码与 ID 的翻译全压在 API 层，视图几乎零改动。</p>
+    </div>
+    <div class="card blue">
+      <h3>字典集中一处</h3>
+      <p>拜访类型、计划状态、人员类别，以及客户 / 部门 / 用户 / 商机的 ID 映射全部收在 <code>visitDict.ts</code>，接主数据只换这一个文件。</p>
+    </div>
+  </div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>切换成本能收在 API 层，是因为先保住了视图模型的形状；契约毛病收在转换脚本里，不污染业务代码。</p>
+  </div>
+</section>
+
+<section id="s03" data-nav="踩坑清单">
+  <h2><span class="num">03</span>踩坑清单</h2>
+  <p class="sub">8 个坑：5 个契约方言、2 个运行环境、1 个联调认知，按“症状 → 根因 → 修法 → 验证”记。</p>
+
+  <div class="fig-box wide">
+    <table class="tw">
+      <thead>
+        <tr><th>#</th><th>症状</th><th>根因</th><th>修法（都在派生规范 / 环境侧）</th><th>验证</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>1</td>
+          <td>无 Accept 时 500「Cannot serialise complex objects as text」，带 <code>Accept: application/json</code> 又 406</td>
+          <td>84 个响应的 content 写成 <code>*/*</code>（Controller 未声明 produces）</td>
+          <td>派生规范里 <code>*/*</code> → <code>application/json</code></td>
+          <td>page 返回 200</td>
+        </tr>
+        <tr>
+          <td>2</td>
+          <td><code>/page</code> 怎么传分页参数都查不出数据</td>
+          <td>查询条件是未展开的 <code>pageReqVO</code> 对象（POJO 缺 <code>@ParameterObject</code>），共 28 处</td>
+          <td>展开为 298 个独立 query 参数（规范内 query 参数合计 340 个）</td>
+          <td>pageNum / pageSize 生效</td>
+        </tr>
+        <tr>
+          <td>3</td>
+          <td>接口 200，前端仍弹业务错误</td>
+          <td><code>Result.code</code> 没有 example，Prism 生成随机整数，对不上 <code>SUCCESS_CODE=20000</code></td>
+          <td>补 <code>example: 20000</code>，msg 补 <code>success</code></td>
+          <td>拦截器正常拆包</td>
+        </tr>
+        <tr>
+          <td>4</td>
+          <td>POST <code>/create</code> 传什么都被 422</td>
+          <td>Create / Update 校验分组被 Springdoc 合并，<code>id</code>、<code>version</code> 也成了 required</td>
+          <td>mock 规范去掉 <code>*SaveReqVO</code> 的 required</td>
+          <td>create 返回 200</td>
+        </tr>
+        <tr>
+          <td>5</td>
+          <td>传 <code>2026-12-20 09:00:00</code> 报 422</td>
+          <td>规范标 <code>date-time</code>（RFC3339），后端 <code>@JsonFormat</code> 实收 <code>yyyy-MM-dd HH:mm:ss</code></td>
+          <td>mock 规范去掉 <code>date-time</code> format</td>
+          <td>前端口径 200</td>
+        </tr>
+        <tr>
+          <td>6</td>
+          <td>页面满屏 <code>"string"</code>、<code>-9007199254740991</code></td>
+          <td>无示例数据时 Prism 按 schema 取极值</td>
+          <td>补 5 个 RespVO 的 example；<code>ResultString.data</code> 示例 <code>"1001"</code>，<code>total</code> 示例 1</td>
+          <td>列表可读（JH202612000001 等）</td>
+        </tr>
+        <tr>
+          <td>7</td>
+          <td>新建计划刷新后还在，误以为 Prism 有状态</td>
+          <td>页面走的是 sessionStorage 本地 mock，请求根本没发出去</td>
+          <td>把 API 层切到 HTTP（本期正事）；用 Network 与 Prism 日志确认</td>
+          <td>Network 出现 <code>/mktg-</code> 请求</td>
+        </tr>
+        <tr>
+          <td>8</td>
+          <td>5173 打不开；4010 根路径 404</td>
+          <td>Vite base 是 <code>/auth-web/</code>；4010 根路径不在契约里（Prism 无首页）；进程被收掉</td>
+          <td>访问 <code>127.0.0.1:5173/auth-web/</code>；4010 只请求具体接口路径；启动命令写进 package.json</td>
+          <td>页面 200、代理 200</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 256" role="img" aria-label="异常定位分层：一次请求经过的五个关口与各自对应的坑">
+        <defs>
+          <marker id="arrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#4A505A"/>
+          </marker>
+        </defs>
+
+        <rect x="57" y="56" width="150" height="54" rx="8" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.4"/>
+        <text x="132" y="87" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">浏览器页面</text>
+        <line x1="132" y1="110" x2="132" y2="128" stroke="#4A505A" stroke-width="1"/>
+        <text x="132" y="146" text-anchor="middle" font-size="12" font-weight="600" fill="#8E1C16">没看到 /mktg- 请求</text>
+        <text x="132" y="166" text-anchor="middle" font-size="11" fill="#4A505A">根因：仍读本地</text>
+        <text x="132" y="182" text-anchor="middle" font-size="11" fill="#4A505A">sessionStorage 数据</text>
+
+        <rect x="231" y="56" width="150" height="54" rx="8" fill="#E6F2F1" stroke="#0F766E" stroke-width="1.4"/>
+        <text x="306" y="87" text-anchor="middle" font-size="13" font-weight="600" fill="#0A5750">Vite 代理 :5173</text>
+        <line x1="306" y1="110" x2="306" y2="128" stroke="#4A505A" stroke-width="1"/>
+        <text x="306" y="146" text-anchor="middle" font-size="12" font-weight="600" fill="#8E1C16">页面打不开</text>
+        <text x="306" y="166" text-anchor="middle" font-size="11" fill="#4A505A">根因：base 是</text>
+        <text x="306" y="182" text-anchor="middle" font-size="11" fill="#4A505A">/auth-web/ 或进程被停</text>
+
+        <rect x="405" y="56" width="150" height="54" rx="8" fill="#F0EAF9" stroke="#6D3FB5" stroke-width="1.4"/>
+        <text x="480" y="87" text-anchor="middle" font-size="13" font-weight="600" fill="#5A3099">Prism 请求校验</text>
+        <line x1="480" y1="110" x2="480" y2="128" stroke="#4A505A" stroke-width="1"/>
+        <text x="480" y="146" text-anchor="middle" font-size="12" font-weight="600" fill="#8E1C16">422 Invalid request</text>
+        <text x="480" y="166" text-anchor="middle" font-size="11" fill="#4A505A">根因：required 分组误标</text>
+        <text x="480" y="182" text-anchor="middle" font-size="11" fill="#4A505A">date-time 口径不一</text>
+
+        <rect x="579" y="56" width="150" height="54" rx="8" fill="#F0EAF9" stroke="#6D3FB5" stroke-width="1.4"/>
+        <text x="654" y="87" text-anchor="middle" font-size="13" font-weight="600" fill="#5A3099">Prism 响应协商</text>
+        <line x1="654" y1="110" x2="654" y2="128" stroke="#4A505A" stroke-width="1"/>
+        <text x="654" y="146" text-anchor="middle" font-size="12" font-weight="600" fill="#8E1C16">500 或 406</text>
+        <text x="654" y="166" text-anchor="middle" font-size="11" fill="#4A505A">根因：响应 content</text>
+        <text x="654" y="182" text-anchor="middle" font-size="11" fill="#4A505A">写成 */*（非 json）</text>
+
+        <rect x="753" y="56" width="150" height="54" rx="8" fill="#E9F1F9" stroke="#2F6FB0" stroke-width="1.4"/>
+        <text x="828" y="87" text-anchor="middle" font-size="13" font-weight="600" fill="#1F5288">前端响应拦截器</text>
+        <line x1="828" y1="110" x2="828" y2="128" stroke="#4A505A" stroke-width="1"/>
+        <text x="828" y="146" text-anchor="middle" font-size="12" font-weight="600" fill="#8E1C16">200 仍弹业务错误</text>
+        <text x="828" y="166" text-anchor="middle" font-size="11" fill="#4A505A">根因：code ≠ 20000</text>
+        <text x="828" y="182" text-anchor="middle" font-size="11" fill="#4A505A">拦截器判失败</text>
+
+        <line x1="207" y1="83" x2="229" y2="83" stroke="#4A505A" stroke-width="1.6" marker-end="url(#arrow2)"/>
+        <line x1="381" y1="83" x2="403" y2="83" stroke="#4A505A" stroke-width="1.6" marker-end="url(#arrow2)"/>
+        <line x1="555" y1="83" x2="577" y2="83" stroke="#4A505A" stroke-width="1.6" marker-end="url(#arrow2)"/>
+        <line x1="729" y1="83" x2="751" y2="83" stroke="#4A505A" stroke-width="1.6" marker-end="url(#arrow2)"/>
+
+        <text x="57" y="232" font-size="11" fill="#4A505A">排障顺序：HTTP 状态码（500 / 406 → 响应协商；422 → 请求校验）→ Prism detail.validation → 前端拦截器</text>
+      </svg>
+    </div>
+    <figcaption><b>图 2 · 一次请求的五个关口，各挂了哪些坑。</b>先按错误码分层，再往对应关卡里查。</figcaption>
+  </figure>
+
+  <div class="callout amber">
+    <p><b>排障口令：</b>看到 500 / 406 先查响应的 <code>content</code> 类型；看到 422 先看 Prism 返回的 <code>detail.validation</code> 指向哪个字段（required 还是 format）；HTTP 200 却走失败分支，查业务 <code>code</code> 的示例；Network 里什么都没有，先怀疑数据没走网络。</p>
+  </div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>8 个坑里 5 个出自 Springdoc 默认导出与 Prism 严格校验之间的方言差，1 个是本地假数据制造的“已联调”错觉。先确认请求真的发出去了，再谈 Mock 有没有状态。</p>
+  </div>
+</section>
+
+<section id="s04" data-nav="效果数据">
+  <h2><span class="num">04</span>效果数据</h2>
+  <p class="sub">改了多少、验证了什么、还剩什么局限。</p>
+
+  <div class="grid3">
+    <div class="card blue"><div class="stat"><span class="v">875</span><span class="u" style="color:#333941">行 API 适配层（重写 visit.ts）</span></div></div>
+    <div class="card teal"><div class="stat"><span class="v">179</span><span class="u" style="color:#333941">行字典（新增 visitDict.ts）</span></div></div>
+    <div class="card amber"><div class="stat"><span class="v">1</span><span class="u" style="color:#333941">行视图改动（商机回填）</span></div></div>
+  </div>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 250" role="img" aria-label="改动量对比：API 适配层 875 行、字典 179 行、转换脚本 177 行、视图 1 行">
+        <text x="228" y="70" text-anchor="end" font-size="13" fill="#16181D">api/visit.ts（重写）</text>
+        <rect x="240" y="56" width="600" height="20" rx="3" fill="#2F6FB0"/>
+        <text x="848" y="71" font-size="12" fill="#16181D">875 行</text>
+
+        <text x="228" y="108" text-anchor="end" font-size="13" fill="#16181D">api/visitDict.ts（新增）</text>
+        <rect x="240" y="94" width="123" height="20" rx="3" fill="#0F766E"/>
+        <text x="371" y="109" font-size="12" fill="#16181D">179 行</text>
+
+        <text x="228" y="146" text-anchor="end" font-size="13" fill="#16181D">openapi_to_prism.py（新增）</text>
+        <rect x="240" y="132" width="121" height="20" rx="3" fill="#6D3FB5"/>
+        <text x="369" y="147" font-size="12" fill="#16181D">177 行</text>
+
+        <text x="228" y="184" text-anchor="end" font-size="13" fill="#16181D">views/visit/*.vue（改）</text>
+        <rect x="240" y="170" width="2" height="20" fill="#B45309"/>
+        <text x="250" y="185" font-size="12" fill="#16181D">1 行</text>
+
+        <text x="240" y="222" font-size="11" fill="#4A505A">柱长按行数等比；页面视图 1 行是 VisitRecordDialog 里的商机回填。来源：本次改动文件行数统计。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 3 · 改动量分布。</b>行数几乎全部落在 API 适配层与字典里，页面只碰了 1 行。</figcaption>
+  </figure>
+
+  <div class="fig-box wide">
+    <table class="tw">
+      <thead>
+        <tr><th>验证项</th><th>方式</th><th>结果</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>类型检查</td><td><code>npm run type-check</code></td><td>通过</td></tr>
+        <tr><td>静态检查</td><td>ESLint 扫改动文件</td><td>0 error（仅存量 prettier warning）</td></tr>
+        <tr><td>接口连通</td><td>经 5173 代理 curl：page / get / create / participant</td><td>全部 200，子表能按记录 id 查出</td></tr>
+        <tr><td>页面数据</td><td>Prism 示例经适配层落到视图模型</td><td>JH202612000001、BF202612000001、张建国、终端改造交流纪要.pdf</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="callout red">
+    <p><b>尚存局限（都是 Mock 的固有属性）：</b>① 无状态——新建成功后列表仍是同一条示例；② 客户 / 部门 / 用户 / 商机是写死的演示 ID 映射；③ 附件 <code>fileId</code> 用 <code>file-1…n</code> 占位；④ 每条登记详情另发 3 个子表分页请求（participant / attachment / opportunity-rel），N+1。</p>
+  </div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>改动集中在 API 适配层（875 + 179 行），页面只剩 1 行回填——这是这次切换最值得保留的形态。</p>
+  </div>
+</section>
+
+<section id="s05" data-nav="可复用清单">
+  <h2><span class="num">05</span>可复用清单</h2>
+  <p class="sub">下次再拿一份 OpenAPI 喂 Prism、或想要“有状态”时，照这里走。</p>
+
+  <h3>5.1 喂给 Prism 前的 6 项自检</h3>
+  <div class="fig-box wide">
+    <table class="tw">
+      <thead>
+        <tr><th>#</th><th>检查项</th><th>怎么查</th><th>不合格的表现</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>1</td><td>响应 content 是 <code>application/json</code></td><td>全文搜 <code>"*/*"</code></td><td>500 无法序列化 / 406</td></tr>
+        <tr><td>2</td><td>查询 POJO 已展开为逐个 query 参数</td><td>看 <code>parameters</code> 里是否还有 <code>$ref</code> schema</td><td>分页参数绑不上，查不出数据</td></tr>
+        <tr><td>3</td><td>包装体 <code>code</code> 有 example 且等于前端成功码</td><td>看 <code>Result*</code> / <code>TableResult*</code></td><td>HTTP 200 仍判业务失败</td></tr>
+        <tr><td>4</td><td><code>*SaveReqVO</code> 的 required 不含仅更新字段</td><td>看 <code>required</code> 列表有无 <code>id</code> / <code>version</code></td><td><code>/create</code> 必 422</td></tr>
+        <tr><td>5</td><td>时间字段的规范写法与后端 <code>@JsonFormat</code> 一致</td><td>对照 <code>date-time</code> 与 <code>pattern</code></td><td>时间参数 422</td></tr>
+        <tr><td>6</td><td>列表 / 详情 schema 带 example</td><td>直接调一次 <code>/page</code> 看返回值</td><td>满屏 <code>"string"</code> 与 int64 极值</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="src">前 5 项都是“源头契约方言差”，优先让后端在 Springdoc 侧修（默认 produces、<code>@ParameterObject</code>、校验分组、时间格式）；修好前由转换脚本兜底。</p>
+
+  <h3>5.2 有状态 Mock 怎么选</h3>
+  <p>本次实测结论：Prism 无状态；市面上的通用有状态 Mock 工具（Mockoon CRUD、<code>mockgen --stateful</code>、MockAPI、json-server）都假定 REST 资源风格（<code>POST /users</code>、<code>GET/PUT/PATCH/DELETE /users/:id</code>），而这份契约是 RPC 风格（<code>/create</code>、<code>/update</code>、<code>/delete?id=</code>、<code>/page</code>、<code>/get</code>，包装 <code>{code,msg,data}</code> / <code>{code,total,rows}</code>），导入即用不成立。</p>
+
+  <figure>
+    <div class="fig-box">
+      <svg viewBox="0 0 960 430" role="img" aria-label="有状态 Mock 选型决策树">
+        <defs>
+          <marker id="arrow4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#4A505A"/>
+          </marker>
+        </defs>
+
+        <rect x="320" y="24" width="320" height="48" rx="8" fill="#FBF1E4" stroke="#B45309" stroke-width="1.5"/>
+        <text x="480" y="53" text-anchor="middle" font-size="14" font-weight="600" fill="#8F3F06">需要一个有状态的 HTTP Mock？</text>
+        <line x1="480" y1="72" x2="480" y2="110" stroke="#4A505A" stroke-width="1.4" marker-end="url(#arrow4)"/>
+
+        <rect x="270" y="112" width="420" height="48" rx="8" fill="#FFFFFF" stroke="#E3DFD6" stroke-width="1.4"/>
+        <text x="480" y="141" text-anchor="middle" font-size="13" font-weight="600" fill="#16181D">Q1 · 契约是 REST 资源风格？</text>
+
+        <line x1="270" y1="136" x2="222" y2="136" stroke="#4A505A" stroke-width="1.4" marker-end="url(#arrow4)"/>
+        <text x="246" y="127" text-anchor="middle" font-size="12" fill="#4A505A">是</text>
+
+        <rect x="30" y="105" width="190" height="62" rx="8" fill="#EAF4EA" stroke="#2E7D32" stroke-width="1.4"/>
+        <text x="125" y="127" text-anchor="middle" font-size="12" font-weight="600" fill="#1B5820">Mockoon CRUD 路由</text>
+        <text x="125" y="143" text-anchor="middle" font-size="12" fill="#1B5820">mockgen --stateful</text>
+        <text x="125" y="159" text-anchor="middle" font-size="12" fill="#1B5820">MockAPI</text>
+
+        <line x1="480" y1="160" x2="480" y2="208" stroke="#4A505A" stroke-width="1.4" marker-end="url(#arrow4)"/>
+        <text x="492" y="190" font-size="12" fill="#4A505A">否</text>
+
+        <rect x="330" y="212" width="300" height="48" rx="8" fill="#FFFFFF" stroke="#E3DFD6" stroke-width="1.4"/>
+        <text x="480" y="241" text-anchor="middle" font-size="13" font-weight="600" fill="#16181D">Q2 · 能本地起真实后端？</text>
+
+        <line x1="630" y1="236" x2="656" y2="236" stroke="#4A505A" stroke-width="1.4" marker-end="url(#arrow4)"/>
+        <text x="643" y="227" text-anchor="middle" font-size="12" fill="#4A505A">是</text>
+
+        <rect x="660" y="208" width="270" height="56" rx="8" fill="#EAF4EA" stroke="#2E7D32" stroke-width="1.4"/>
+        <text x="795" y="232" text-anchor="middle" font-size="12" font-weight="600" fill="#1B5820">直连 mktg-service（推荐）</text>
+        <text x="795" y="250" text-anchor="middle" font-size="12" fill="#1B5820">真实后端，天然有状态</text>
+
+        <line x1="480" y1="260" x2="480" y2="308" stroke="#4A505A" stroke-width="1.4" marker-end="url(#arrow4)"/>
+        <text x="492" y="290" font-size="12" fill="#4A505A">否</text>
+
+        <rect x="330" y="312" width="300" height="48" rx="8" fill="#FFFFFF" stroke="#E3DFD6" stroke-width="1.4"/>
+        <text x="480" y="341" text-anchor="middle" font-size="13" font-weight="600" fill="#16181D">Q3 · 接受少量脚本或代码？</text>
+
+        <line x1="330" y1="336" x2="304" y2="336" stroke="#4A505A" stroke-width="1.4" marker-end="url(#arrow4)"/>
+        <text x="317" y="327" text-anchor="middle" font-size="12" fill="#4A505A">是</text>
+
+        <rect x="30" y="306" width="270" height="60" rx="8" fill="#FBF1E4" stroke="#B45309" stroke-width="1.4"/>
+        <text x="165" y="332" text-anchor="middle" font-size="12" font-weight="600" fill="#8F3F06">薄状态服务（Node 单文件）</text>
+        <text x="165" y="350" text-anchor="middle" font-size="12" fill="#8F3F06">内存存储 + 落盘 db.json</text>
+
+        <line x1="630" y1="336" x2="656" y2="336" stroke="#4A505A" stroke-width="1.4" marker-end="url(#arrow4)"/>
+        <text x="643" y="327" text-anchor="middle" font-size="12" fill="#4A505A">否</text>
+
+        <rect x="660" y="306" width="270" height="60" rx="8" fill="#EFEBE2" stroke="#4A505A" stroke-width="1.4"/>
+        <text x="795" y="332" text-anchor="middle" font-size="12" font-weight="600" fill="#333941">Prism 仅做契约与形状校验</text>
+        <text x="795" y="350" text-anchor="middle" font-size="12" fill="#333941">无状态，不持久化</text>
+
+        <text x="30" y="404" font-size="11" fill="#4A505A">依据：本次实测 —— 通用有状态工具（Mockoon / mockgen / MockAPI / json-server）均假定 REST 资源风格契约。</text>
+      </svg>
+    </div>
+    <figcaption><b>图 4 · 有状态 Mock 选型路径。</b>先问契约风格，再问能不能起真实后端，最后才落到“要不要写代码”。</figcaption>
+  </figure>
+
+  <div class="grid3">
+    <div class="card red">
+      <h3>反模式 ① 为消 422 放宽业务校验</h3>
+      <p>应改派生规范里的 mock 约束（去掉 required / format），别动源契约的校验定义——那是真实后端要 enforcing 的东西。</p>
+    </div>
+    <div class="card red">
+      <h3>反模式 ② 手改只读契约</h3>
+      <p>下次导出即被覆盖；把修正写成转换脚本 <code>openapi_to_prism.py</code>，每次从源头重新生成才可重放。</p>
+    </div>
+    <div class="card red">
+      <h3>反模式 ③ 把 sessionStorage 当联调</h3>
+      <p>请求没出浏览器的一切“通过”都不算数；验收时先看 Network 里有没有目标请求。</p>
+    </div>
+  </div>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>通用有状态工具都隐含一个前提——REST 资源风格。RPC 风格契约要么改契约、要么起真实后端、要么接受一点代码；本项目的倾向是“不手写”，那就优先起真实后端。</p>
+  </div>
+</section>
+
+<section id="s06" data-nav="结论与下一步">
+  <h2><span class="num">06</span>结论与下一步</h2>
+  <p class="sub">这次的判断、留给后端的 6 个契约问题、接下来做什么。</p>
+
+  <p>Prism 的强项是“契约形状校验 + 示例响应 + 请求校验”，不是状态。这次真正花时间的是契约方言修正（转换脚本 177 行）与字段映射（适配层 + 字典），而不是装 Prism 本身。把拜访模块从 sessionStorage 切到 HTTP 后，视图模型未变、页面只改 1 行，说明 <b>先把 API 层做成适配边界</b>是对的：Mock 换真实后端时，改的只是代理目标。</p>
+
+  <h3>留给真实后端的 6 个契约问题（都在源头修一次就好）</h3>
+  <div class="fig-box wide">
+    <table class="tw">
+      <thead>
+        <tr><th>#</th><th>契约问题</th><th>当前影响</th><th>建议</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>1</td><td><code>RespVO</code> 没有 <code>version</code></td><td>update 的乐观锁要求必填，前端兜底传 1</td><td>响应返回 version，或把该字段移出必填</td></tr>
+        <tr><td>2</td><td>新建计划 <code>planCode</code> 在默认校验组标 <code>@NotEmpty</code></td><td>本应由后端生成，却要求前端传</td><td>校验移到 Update 分组</td></tr>
+        <tr><td>3</td><td>登记分页缺“关联商机”查询参数</td><td>前端取回后本地过滤，<code>total</code> 失真</td><td>增加 <code>opportunityId</code> 查询条件</td></tr>
+        <tr><td>4</td><td>客户 / 部门 / 用户 / 商机无主数据查询接口</td><td>ID 只能在前端字典里写死演示映射</td><td>补主数据接口，替代 <code>visitDict.ts</code> 常量</td></tr>
+        <tr><td>5</td><td>附件无上传接口</td><td><code>fileId</code> 用 <code>file-N</code> 占位</td><td>接通用文件服务，返回真实 fileId</td></tr>
+        <tr><td>6</td><td>登记详情靠 3 个子表分页接口拼装</td><td>每条记录 3 个额外请求（N+1）</td><td>提供聚合详情接口，或详情内嵌子表数组</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>下一步</h3>
+  <ol class="steps">
+    <li><b>后端修契约源头</b>Springdoc 默认 produces <code>application/json</code>、查询 POJO 加 <code>@ParameterObject</code>、统一时间格式、拆校验分组——修完转换脚本可逐步退役。</li>
+    <li><b>商机模块复用</b><code>api/opportunity.ts</code>（839 行，仍是 sessionStorage）照 <code>visitDict.ts</code> + <code>visit.ts</code> 适配层模式复制一遍，视图模型不动。</li>
+    <li><b>有状态按图 4 决策</b>用户倾向“通用、不手写代码”，所以优先起真实后端；否则退到薄状态服务，Prism 继续只做形状校验。</li>
+  </ol>
+
+  <div class="verdict">
+    <h4>本章判断</h4>
+    <p>把真实后端起起来（或修掉这 6 处契约）比给 Mock 补状态更划算——Mock 的状态永远是假的，契约的问题会在联调时还回来。</p>
+  </div>
+</section>
+
+<section id="s07" data-nav="参考">
+  <h2><span class="num">07</span>参考</h2>
+  <p class="sub">工具文档与项目内产物清单。</p>
+
+  <ol class="refs">
+    <li>Stoplight Prism 文档（本次使用 <code>@stoplight/prism-cli</code> 5.14.2，<code>mock</code> 子命令 + 代理端口 4010）：<a href="https://meta.stoplight.io/docs/prism/">meta.stoplight.io/docs/prism</a></li>
+    <li>Mockoon — CRUD routes 与 Data bucket（有状态路由需 REST 风格）：<a href="https://mockoon.com/docs/latest/api-endpoints/crud-routes/">mockoon.com/docs/latest/api-endpoints/crud-routes</a></li>
+    <li>MockAPI — 在线有状态 CRUD Mock：<a href="https://www.mockapi.com/docs/api-simulation">mockapi.com/docs/api-simulation</a></li>
+    <li>Apifox — 高级 Mock 与 Mock 脚本（RPC 风格可用脚本维护状态）：<a href="https://docs.apifox.com/5589823m0">docs.apifox.com/5589823m0</a></li>
+    <li>项目内产物（本地文件）：<code>backend/tools/openapi_to_prism.py</code>（177 行转换脚本）、<code>openapi.prism.json</code>（派生规范，约 260 KB）、<code>frontend/src/modules/digital-system/api/visitDict.ts</code>（179 行字典）、<code>frontend/src/modules/digital-system/api/visit.ts</code>（875 行 HTTP 适配层）</li>
+    <li>一手记录：2026-12-23 本项目终端实测（curl 经 5173 代理，Prism :4010；type-check 与 ESLint 结果）</li>
+  </ol>
+</section>
+
+</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>从 Prism 到接口联调：OpenAPI Mock 落地复盘</span>
+    <span class="copy">© 2026 研发中心</span>
+  </div>
+</footer>
+
+</body>
+</html>
